@@ -1,6 +1,6 @@
 # Датчик и «телефон» в одном эфире. Пути - переменными, их даёт run.sh.
 # К $asleep датчик уже спит: его ставят на зарядку и толкают, а ещё через пять секунд датчик движения зависает. Под конец
-# прошивка «сломана»: три старта подряд не прожили и минуты.
+# сломана сама прошивка: виснет, не успев начать.
 $asleep ?= "72"
 $rest ?= "17"
 # есть ли провод INT1
@@ -35,11 +35,11 @@ sysbus WriteDoubleWord 0x10001200 18
 sysbus WriteDoubleWord 0x10001204 18
 sysbus WriteDoubleWord 0x1000120C 0xFFFFFFFE
 sysbus.gpio0.off Watch
-# после сброса чип начинает с той же прошивки (загрузчика на стенде нет), а память настроек остаётся, какой была
+# после сброса чип начинает с той же прошивки (загрузчика на стенде нет), а вся память остаётся, какой была
+sysbus LoadELF $elf
 macro reset
 """
-    sysbus LoadELF $elf
-    cpu VectorTableOffset `sysbus GetSymbolAddress "_vector_table"`
+    cpu VectorTableOffset 0x26000
     cpu IsHalted false
 """
 runMacro $reset
@@ -62,7 +62,9 @@ emulation RunFor "5"
 sysbus.twi0.lsm Freeze
 emulation RunFor $rest
 mach set "sensor"
-sysbus.gpio0.off Falls 3
+# кварц «не завёлся», и ядро ждёт его вечно: вместо этой функции - команда «стой на месте»
+sysbus LoadSymbolsFrom $elf
+sysbus WriteWord `sysbus GetSymbolAddress "z_nrf_clock_control_lf_on"` 0xE7FE
 machine Reset
-emulation RunFor "1"
+emulation RunFor "35"
 quit

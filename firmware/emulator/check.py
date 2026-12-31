@@ -28,6 +28,7 @@ ACCEL_UNIT = 0.000488 * 9.80665
 REST_S = 20      # emulator.conf: через столько после последнего движения датчик выключается
 VISITS = 3
 STACK_SPARE = 25  # % стека, которые должны остаться нетронутыми
+HUNG = 3         # run.resc: столько раз сломанная прошивка успевает зависнуть
 WRONG_WORD, REFUSED = 0x13, 0xFC  # ответы ATT на просьбу позвать загрузчик
 
 verdicts: List[Tuple[bool, str]] = []
@@ -173,7 +174,7 @@ def check_sleep(sensor: str, renode: str, still: float, wired: bool) -> None:
     """Уснул вовремя и проснулся от толчка; без провода - не засыпал."""
     off = [float(at) for at in re.findall(r"чип выключен на ([\d.]+) с", renode)]
     woken = [float(at) for at in re.findall(r"чип разбужен на ([\d.]+) с", renode)]
-    starts = sensor.count("я - Sensorio") - 2  # ещё дважды он перезапустился через загрузчик: по просьбе и сломанный
+    starts = sensor.count("я - Sensorio") - 1  # последний раз он перезапустился сам, загрузчиком
     if not wired:
         check(not off and starts == 1, "без провода INT1 не выключался: разбудить его некому")
         return
@@ -246,8 +247,9 @@ def main() -> int:
     check_sleep(sensor, renode, (len(motion) / 208 - 1) / haste, wired)  # последнюю секунду записи датчик уже стоит
     check_stacks(sensor)
     told_loader = re.findall(r"загрузчику сказано (0x\w+)", renode)
-    check(told_loader == ["0x57"] * 2, f"загрузчику сказал {told_loader}: по просьбе телефона и когда трижды упал на старте")
-    check("Reseting machine" not in renode, "сторожевой таймер ни разу не понадобился")
+    check(told_loader == ["0x57"] * 2, f"загрузчику сказал {told_loader}: по просьбе телефона и когда три старта подряд не прожили и минуты")
+    bitten = renode.count("Reseting machine")
+    check(bitten == HUNG, f"сторожевой таймер сбросил чип {bitten} раза: пока прошивка цела, он не нужен")
 
     for ok, words in verdicts:
         print("PASS" if ok else "FAIL", words)

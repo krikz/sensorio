@@ -14,6 +14,9 @@ west build -b promicro_nrf52840/nrf52840/uf2 -d "$build/sensorio" "$here/.." -- 
     "-DEXTRA_CONF_FILE=$here/emulator.conf" "-DEXTRA_DTC_OVERLAY_FILE=$here/uart.overlay"
 west build -b nrf52840dk/nrf52840 -d "$build/phone" "$here/phone"
 
+# потеряет процессор дорогу - журнал растёт на гигабайт в минуту: на четверти гигабайта хватит
+ulimit -f 262144
+
 # ride <каталог> <есть ли провод INT1> [ключи check.py]
 ride() {
     local run="$out/$1"

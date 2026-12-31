@@ -2,6 +2,8 @@
 
 #if defined(CONFIG_SOC_SERIES_NRF52)
 #include <hal/nrf_power.h>
+#include <hal/nrf_wdt.h>
+#include <zephyr/linker/devicetree_regions.h>
 #endif
 
 #include <zephyr/drivers/adc.h>
@@ -193,15 +195,24 @@ void power_blink(uint8_t times)
 }
 
 #if defined(CONFIG_SOC_SERIES_NRF52)
-/* Два байта чипа, которые переживают сброс и сон: первый - слово загрузчику Adafruit, второй - наш счёт. */
-#define FOR_LOADER 0
-#define FALLS 1
-#define SHOW_DISK 0x57 /* стать диском; компьютера нет - через три секунды загрузчик запустит прошивку снова */
+/* Слово загрузчику Adafruit: стать диском; компьютера нет - через три секунды он запустит прошивку снова. */
+#define SHOW_DISK 0x57
+
+/*
+ * Сколько стартов подряд не прожили и минуты. Это в памяти: её не трогает никакой сброс, а регистры чипа сторожевой таймер
+ * стирает. Место - в накладке платы, где не пишет и загрузчик.
+ */
 #define FALLS_MOST 3
+#define KEPT 0x5E4501A4 /* после подачи питания в памяти мусор, а не это слово */
+static struct {
+	uint32_t is;
+	uint32_t falls;
+} kept Z_GENERIC_SECTION(LINKER_DT_NODE_REGION_NAME(DT_NODELABEL(kept)));
 
 static void to_loader(struct k_work *work)
 {
-	nrf_power_gpregret_set(NRF_POWER, FOR_LOADER, SHOW_DISK);
+	kept.falls = 0; /* новую прошивку судить заново */
+	nrf_power_gpregret_set(NRF_POWER, 0, SHOW_DISK);
 	sys_reboot(SYS_REBOOT_WARM);
 }
 
@@ -218,22 +229,30 @@ int power_update(void)
 
 void power_healthy(void)
 {
-	nrf_power_gpregret_set(NRF_POWER, FALLS, 0);
+	kept.falls = 0;
 }
 
 /*
- * Прошивка, которая падает при старте, в заклеенном датчике - навсегда: телефон до неё не достучится. Поэтому раньше всего
- * остального: третий старт подряд не прожил и минуты, а датчик в USB - сразу в загрузчик.
+ * Прошивка, которая падает или виснет при старте, в заклеенном датчике - навсегда: телефон до неё не достучится. Поэтому
+ * раньше всего остального - счёт и сторожевой таймер: он идёт и без кварца, а драйвер потом будет кормить его же.
  */
 static int count_falls(void)
 {
-	uint32_t falls = nrf_power_gpregret_get(NRF_POWER, FALLS);
-
-	if (falls >= FALLS_MOST && charging()) {
-		power_healthy();
+	if (kept.is != KEPT) {
+		kept.is = KEPT;
+		kept.falls = 0;
+	}
+	if (kept.falls >= FALLS_MOST && charging()) {
 		to_loader(NULL);
 	}
-	nrf_power_gpregret_set(NRF_POWER, FALLS, MIN(falls + 1, FALLS_MOST));
+	kept.falls = MIN(kept.falls + 1, FALLS_MOST);
+
+	nrf_wdt_behaviour_set(NRF_WDT, NRF_WDT_BEHAVIOUR_RUN_SLEEP_MASK);
+	nrf_wdt_reload_value_set(NRF_WDT, HUNG_MS / MSEC_PER_SEC * 32768);
+	nrf_wdt_reload_request_enable(NRF_WDT, NRF_WDT_RR0);
+	nrf_wdt_task_trigger(NRF_WDT, NRF_WDT_TASK_START);
+	/* после программного сброса он уже идёт, и остаток у него - от прежней жизни */
+	nrf_wdt_reload_request_set(NRF_WDT, NRF_WDT_RR0);
 	return 0;
 }
 
