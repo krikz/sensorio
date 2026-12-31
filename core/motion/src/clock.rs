@@ -42,10 +42,11 @@ impl Clock {
         Some(self.own_us(ticks) + least)
     }
 
-    /// Время датчика от его начала, мкс. Часы тридцатидвухбитные и через 36 часов начинают сначала.
+    /// Время датчика от его начала, мкс. Часы тридцатидвухбитные и через 36 часов начинают сначала. Первый же пакет рассказывает
+    /// и о том, что было до него, поэтому счёт идёт со второго круга: до начала первого времени нет.
     fn own_us(&mut self, ticks: u32) -> i64 {
         let whole = match self.last {
-            None => u64::from(ticks),
+            None => 1 << 32 | u64::from(ticks),
             Some((last, whole)) => whole.wrapping_add_signed(i64::from(ticks.wrapping_sub(last) as i32)),
         };
         self.last = Some((ticks, whole));
@@ -94,5 +95,15 @@ mod tests {
         clock.heard(u32::MAX - 100, 1_000_000);
         clock.heard(227, 1_010_000);
         assert!((clock.phone_us(227).unwrap() - 1_010_000).abs() < 50);
+    }
+
+    #[test]
+    fn a_sensor_may_start_its_clock_from_zero() {
+        let mut clock = Clock::default();
+        clock.heard(0, 1_000_000);
+        let before = 0_u32.wrapping_sub(TICKS / 100); // первый пакет несёт и поворот на сотую секунды раньше
+        assert!((clock.phone_us(before).unwrap() - 990_000).abs() < 50);
+        clock.heard(TICKS, 2_000_000);
+        assert!((clock.phone_us(TICKS).unwrap() - 2_000_000).abs() < 50);
     }
 }

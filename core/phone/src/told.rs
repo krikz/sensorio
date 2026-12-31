@@ -1,6 +1,6 @@
 //! События — словами и строками JSON.
 
-use sensorio_motion::body::{Misfit, Side};
+use sensorio_motion::body::{Misfit, Place, Side};
 use sensorio_motion::coach::{Mark, Marks, Sport};
 use sensorio_motion::trainer::{Arcs, Event, Run};
 
@@ -11,6 +11,20 @@ fn side_name(side: Side, sport: Sport, front: Side) -> &'static str {
         (Sport::Board, false, _) => "носки",
         (_, _, Side::Left) => "влево",
         (_, _, Side::Right) => "вправо",
+    }
+}
+
+/// Где датчик: «Не слышу датчик на левой голени».
+fn on(place: Place) -> &'static str {
+    match place {
+        Place::Pelvis => "на тазу",
+        Place::LeftThigh => "на левом бедре",
+        Place::LeftShank => "на левой голени",
+        Place::RightThigh => "на правом бедре",
+        Place::RightShank => "на правой голени",
+        Place::Chest => "на груди",
+        Place::LeftArm => "на левой руке",
+        Place::RightArm => "на правой руке",
     }
 }
 
@@ -61,8 +75,12 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             format!("{{\"is\":\"misfit\",\"place\":{},\"why\":\"{}: {why}\"}}", *place as u8, place.name())
         }
         Event::Fitted => "{\"is\":\"fitted\"}".into(),
-        Event::Gone(place) => format!("{{\"is\":\"gone\",\"place\":{}}}", *place as u8),
-        Event::Back(place) => format!("{{\"is\":\"back\",\"place\":{}}}", *place as u8),
+        Event::Gone(place) => {
+            format!("{{\"is\":\"gone\",\"place\":{},\"say\":\"Не слышу датчик {}.\"}}", *place as u8, on(*place))
+        }
+        Event::Back(place) => {
+            format!("{{\"is\":\"back\",\"place\":{},\"say\":\"Датчик на связи.\"}}", *place as u8)
+        }
     }
 }
 
@@ -249,12 +267,12 @@ mod tests {
 
     #[test]
     fn every_event_is_json() {
-        use sensorio_motion::body::Place;
         for event in [
             Event::Say("Ниже."),
             Event::Run(run()),
             Event::Fitted,
             Event::Gone(Place::LeftArm),
+            Event::Back(Place::LeftArm),
             Event::Misfit(Place::Pelvis, Misfit::Shallow),
         ] {
             serde_json::from_str::<serde_json::Value>(&json(&event, Sport::Board, Side::Left)).unwrap();

@@ -82,15 +82,19 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_moved(
     }
 }
 
-/// 0 — ждать, 1 — примерка, 2 — поехали.
+/// Примерка датчиков; надетые — битами по порядку мест.
 #[no_mangle]
-extern "system" fn Java_io_github_krikz_sensorio_Core_stage(_: JNIEnv, _: JClass, handle: jlong, stage: jint) {
+extern "system" fn Java_io_github_krikz_sensorio_Core_fit(_: JNIEnv, _: JClass, handle: jlong, worn: jint) {
     if let Some(phone) = core(handle) {
-        match stage {
-            1 => phone.trainer().fit(),
-            2 => phone.trainer().go(),
-            _ => phone.trainer().stop(),
-        }
+        phone.fit(worn as u32);
+    }
+}
+
+/// Поехали с этими датчиками.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_go(_: JNIEnv, _: JClass, handle: jlong, worn: jint) {
+    if let Some(phone) = core(handle) {
+        phone.go(worn as u32);
     }
 }
 

@@ -25,7 +25,7 @@ sleep 4
 shot 1-start
 adb shell am force-stop $name
 adb shell am start -W -n $name/.MainActivity --ez example true
-sleep 9
+sleep 12
 shot 2-fitting
 sleep 14
 shot 3-chair     # «Ниже. Сядь на стул.»

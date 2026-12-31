@@ -37,7 +37,7 @@ class Radio(
     private val context: Context,
     private val work: Handler,
     private val found: (address: String, name: String, battery: Int?, trouble: String?) -> Unit,
-    private val changed: (address: String, alive: Boolean) -> Unit,
+    private val silent: (address: String) -> Unit,
     private val heard: (address: String, bytes: ByteArray, atUs: Long) -> Unit,
 ) {
     private val adapter get() = context.getSystemService(BluetoothManager::class.java)?.adapter
@@ -89,7 +89,7 @@ class Radio(
     private fun restarted() {
         links.keys.toList().forEach { address ->
             leave(address)
-            changed(address, false)
+            silent(address)
         }
         listening = false
         listen()
@@ -184,14 +184,13 @@ class Radio(
                 return
             }
             if (joining == address) joining = null
-            changed(address, true)
             listen()
         }
 
         /** Не вышло или ушёл: забыть соединение и ждать, пока датчик объявится снова. */
         private fun lost() {
             leave(address)
-            changed(address, false)
+            silent(address)
             listen()
         }
 
