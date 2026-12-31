@@ -71,8 +71,8 @@
 
 ## Собрать
 
-Готовые — в артефактах CI, `sensorio-nrf52840` и `sensorio-esp32c3`. Своими руками — сначала ядро, потом прошивка; нужны `cmake`,
-`ninja`, `dtc`:
+Готовые — в [выпусках](https://github.com/krikz/sensorio/releases), `firmware-v…`. Своими руками — сначала ядро, потом прошивка; нужны
+`cmake`, `ninja`, `dtc`:
 
 ```bash
 # один раз: рабочая папка Zephyr, 3 ГБ
