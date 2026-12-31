@@ -18,6 +18,7 @@ press() {
   x=$(((left + right) / 2)) y=$(((top + bottom) / 2))
   adb shell input swipe $x $y $x $y "${2:-60}"
 }
+adb shell settings put global hide_error_dialogs 1 # «Pixel Launcher не отвечает» закрыл бы нас собой
 adb install -r sensorio.apk
 adb logcat -c
 adb shell am start -W -n $name/.MainActivity
