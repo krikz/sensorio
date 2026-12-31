@@ -32,6 +32,9 @@ static void housekeeping(int64_t *done)
 		return;
 	}
 	*done = k_uptime_get();
+	if (*done > MSEC_PER_SEC * SEC_PER_MIN) {
+		power_healthy();
+	}
 	power_measure();
 	link_tell_battery();
 	if (sensorio_get_zero(zero)) {

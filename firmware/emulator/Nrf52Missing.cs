@@ -85,6 +85,11 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 {
                     Sleep();
                 }
+                if(offset == ForLoader)
+                {
+                    // И ноль тоже: кто-то стёр слово раньше, чем его прочтёт загрузчик.
+                    this.Log(LogLevel.Info, "загрузчику сказано 0x{0:X}", value);
+                }
                 return value;
             });
             machine.SystemBus.SetHookAfterPeripheralRead<uint>(clock, (value, offset) =>
@@ -134,6 +139,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         private const long SystemOff = 0x500;
         private const long UsbStatus = 0x438;
+        private const long ForLoader = 0x51C;
         private const ulong PinSettings = 0x50000700;
         private const uint SenseHigh = 2;
 

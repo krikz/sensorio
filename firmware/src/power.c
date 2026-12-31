@@ -1,13 +1,19 @@
+#include <errno.h>
+
 #if defined(CONFIG_SOC_SERIES_NRF52)
 #include <hal/nrf_power.h>
+#include <hal/nrf_wdt.h>
+#include <zephyr/linker/devicetree_regions.h>
 #endif
 
 #include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/watchdog.h>
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/poweroff.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/sys/util.h>
 
 #include <sensorio.h>
@@ -188,12 +194,87 @@ void power_blink(uint8_t times)
 	k_work_reschedule(&blink_work, K_NO_WAIT);
 }
 
+#if defined(CONFIG_SOC_SERIES_NRF52)
+/* Слово загрузчику Adafruit: стать диском; компьютера нет - через три секунды он запустит прошивку снова. */
+#define SHOW_DISK 0x57
+
+/*
+ * Сколько стартов подряд не прожили и минуты. Это в памяти: её не трогает никакой сброс, а регистры чипа сторожевой таймер
+ * стирает. Место - в накладке платы, где не пишет и загрузчик.
+ */
+#define FALLS_MOST 3
+#define KEPT 0x5E4501A4 /* после подачи питания в памяти мусор, а не это слово */
+static struct {
+	uint32_t is;
+	uint32_t falls;
+} kept Z_GENERIC_SECTION(LINKER_DT_NODE_REGION_NAME(DT_NODELABEL(kept)));
+
+static void to_loader(struct k_work *work)
+{
+	kept.falls = 0; /* новую прошивку судить заново */
+	nrf_power_gpregret_set(NRF_POWER, 0, SHOW_DISK);
+	sys_reboot(SYS_REBOOT_WARM);
+}
+
+static K_WORK_DELAYABLE_DEFINE(to_loader_work, to_loader);
+
+int power_update(void)
+{
+	if (!charging()) {
+		return -EPERM;
+	}
+	k_work_schedule(&to_loader_work, K_MSEC(300)); /* ответ телефону ещё должен уйти */
+	return 0;
+}
+
+void power_healthy(void)
+{
+	kept.falls = 0;
+}
+
+/*
+ * Прошивка, которая падает или виснет при старте, в заклеенном датчике - навсегда: телефон до неё не достучится. Поэтому
+ * раньше всего остального - счёт и сторожевой таймер: он идёт и без кварца, а драйвер потом будет кормить его же.
+ */
+static int count_falls(void)
+{
+	if (kept.is != KEPT) {
+		kept.is = KEPT;
+		kept.falls = 0;
+	}
+	if (kept.falls >= FALLS_MOST && charging()) {
+		to_loader(NULL);
+	}
+	kept.falls = MIN(kept.falls + 1, FALLS_MOST);
+
+	nrf_wdt_behaviour_set(NRF_WDT, NRF_WDT_BEHAVIOUR_RUN_SLEEP_MASK);
+	nrf_wdt_reload_value_set(NRF_WDT, HUNG_MS / MSEC_PER_SEC * 32768);
+	nrf_wdt_reload_request_enable(NRF_WDT, NRF_WDT_RR0);
+	nrf_wdt_task_trigger(NRF_WDT, NRF_WDT_TASK_START);
+	/* после программного сброса он уже идёт, и остаток у него - от прежней жизни */
+	nrf_wdt_reload_request_set(NRF_WDT, NRF_WDT_RR0);
+	return 0;
+}
+
+SYS_INIT(count_falls, PRE_KERNEL_1, 0);
+#else
+int power_update(void)
+{
+	return -ENOTSUP;
+}
+
+void power_healthy(void)
+{
+}
+#endif
+
 void power_off(void)
 {
 #if defined(CONFIG_POWEROFF)
 	LOG_INF("сплю до толчка");
 	set(&motor, 0);
 	set(&led, 0);
+	power_healthy();
 	(void)imu_watch();
 	(void)imu_wake_chip();
 	sys_poweroff();

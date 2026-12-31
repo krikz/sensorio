@@ -28,6 +28,8 @@ ACCEL_UNIT = 0.000488 * 9.80665
 REST_S = 20      # emulator.conf: через столько после последнего движения датчик выключается
 VISITS = 3
 STACK_SPARE = 25  # % стека, которые должны остаться нетронутыми
+HUNG = 3         # run.resc: столько раз сломанная прошивка успевает зависнуть
+WRONG_WORD, REFUSED = 0x13, 0xFC  # ответы ATT на просьбу позвать загрузчик
 
 verdicts: List[Tuple[bool, str]] = []
 
@@ -79,10 +81,10 @@ def visits(lines: Sequence[str]) -> List[Dict[str, list]]:
         if not parts:
             continue
         if parts[0] == "C":
-            found.append({"M": [], "R": [], "T": [], "U": []})
+            found.append({"M": [], "R": [], "T": [], "U": [], "B": []})
         elif found and parts[0] in ("M", "R") and len(parts) == 3:
             found[-1][parts[0]].append((int(parts[1]), bytes.fromhex(parts[2])))
-        elif found and parts[0] in ("T", "U"):
+        elif found and parts[0] in ("T", "U", "B"):
             found[-1][parts[0]].append(int(parts[1]))
     return found
 
@@ -172,11 +174,12 @@ def check_sleep(sensor: str, renode: str, still: float, wired: bool) -> None:
     """Уснул вовремя и проснулся от толчка; без провода - не засыпал."""
     off = [float(at) for at in re.findall(r"чип выключен на ([\d.]+) с", renode)]
     woken = [float(at) for at in re.findall(r"чип разбужен на ([\d.]+) с", renode)]
+    starts = sensor.count("я - Sensorio") - 1  # последний раз он перезапустился сам, загрузчиком
     if not wired:
-        check(not off and sensor.count("я - Sensorio") == 1, "без провода INT1 не выключался: разбудить его некому")
+        check(not off and starts == 1, "без провода INT1 не выключался: разбудить его некому")
         return
     check(len(off) == 1 and 0 <= off[0] - still - REST_S < 5, f"уснул на {off} с: движение кончилось на {still:.1f} с, ждать {REST_S} с")
-    check(len(woken) == 1 and sensor.count("я - Sensorio") == 2, f"проснулся от толчка на {woken} с и загрузился заново")
+    check(len(woken) == 1 and starts == 2, f"проснулся от толчка на {woken} с и загрузился заново")
 
 
 def check_stacks(sensor: str) -> None:
@@ -210,6 +213,8 @@ def main() -> int:
         if not check(bool(packets) and len(packets) == len(visit["M"]), f"{who}: все пакеты по {SIZE} байта"):
             continue
         check(bool(visit["U"]) and visit["U"][0] >= 247, f"{who}: MTU {visit['U']}")
+        asked = [WRONG_WORD, REFUSED if number < 2 else 0]
+        check(visit["B"] == asked, f"{who}: на «UF3» и «UF2» ответил {visit['B']}, а надо {asked}: загрузчик - только на зарядке")
         if number == 0:
             calm = next((at for at, item in enumerate(packets) if not item.state & SETTLING), len(packets))
             check(calm * 0.04 < 5, f"{who}: ноль гироскопа найден и подтверждён через {calm * 0.04:.1f} с")
@@ -241,7 +246,10 @@ def main() -> int:
 
     check_sleep(sensor, renode, (len(motion) / 208 - 1) / haste, wired)  # последнюю секунду записи датчик уже стоит
     check_stacks(sensor)
-    check("Reseting machine" not in renode, "сторожевой таймер ни разу не понадобился")
+    told_loader = re.findall(r"загрузчику сказано (0x\w+)", renode)
+    check(told_loader == ["0x57"] * 2, f"загрузчику сказал {told_loader}: по просьбе телефона и когда три старта подряд не прожили и минуты")
+    bitten = renode.count("Reseting machine")
+    check(bitten == HUNG, f"сторожевой таймер сбросил чип {bitten} раза: пока прошивка цела, он не нужен")
 
     for ok, words in verdicts:
         print("PASS" if ok else "FAIL", words)
