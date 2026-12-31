@@ -122,6 +122,7 @@ def main() -> int:
         picture = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, timeout=60).stdout
         (shots / f"air-{name}.png").write_bytes(picture)
 
+    adb("shell", "settings", "put", "global", "hide_error_dialogs", "1")  # «Pixel Launcher не отвечает» закрыл бы нас собой
     adb("install", "-r", apk)
     for right in ("BLUETOOTH_SCAN", "BLUETOOTH_CONNECT", "POST_NOTIFICATIONS"):
         adb("shell", "pm", "grant", APP, f"android.permission.{right}")

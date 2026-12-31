@@ -181,7 +181,12 @@ pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
 /// Итог подхода: сколько присел и сколько раз — до низа. Телефон в кармане низа не знает, и сравнивает приседания между собой.
 fn set(run: &Run) -> String {
     let count = u32::from(run.reps);
-    let mut said = format!("{} {}.", in_words(count), counted(count, "приседание", "приседания", "приседаний"));
+    let number = match count {
+        1 => "Одно".into(),
+        21 => "Двадцать одно".into(),
+        _ => in_words(count),
+    };
+    let mut said = format!("{number} {}.", counted(count, "приседание", "приседания", "приседаний"));
     let deep = Sport::Squat.rules().iter().position(|rule| rule.mark == Mark::Thigh);
     let least = if run.by_phone { 3 } else { 1 };
     if let Some((seen, good)) = deep.map(|place| run.kept[place]).filter(|(seen, _)| *seen >= least) {
@@ -250,6 +255,8 @@ mod tests {
         assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Мельче остальных — 3 из 12.");
         run.kept[1] = (12, 12);
         assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Все одной глубины.");
+        let told = [1, 11, 21].map(|reps| spoken(&Run { reps, ..Run::default() }, Sport::Squat, Side::Left));
+        assert_eq!(told, ["Одно приседание.", "Одиннадцать приседаний.", "Двадцать одно приседание."]);
         assert!(json(&Event::Rep(1, Default::default()), Sport::Squat, Side::Left).contains("\"say\":\"Раз\""));
         assert!(
             json(&Event::Rep(22, Default::default()), Sport::Squat, Side::Left).contains("\"say\":\"Двадцать два\"")
