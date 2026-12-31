@@ -19,6 +19,9 @@ pub enum When {
     /// На пятках и на носках — доска.
     Heel,
     Toe,
+    /// Влево и вправо — лыжи.
+    Left,
+    Right,
     Turn,
     Rep,
 }
@@ -43,15 +46,17 @@ pub enum Mark {
     Arm,
     /// Бедро от стойки: 90 — параллельно полу.
     Thigh,
+    /// Насколько эта дуга длится дольше прошлой, в другую сторону, %: 100 — поровну. Видно и одному датчику.
+    Arc,
 }
 
-pub const MARKS: usize = 8;
+pub const MARKS: usize = 9;
 
 /// Числа одного момента.
 pub type Marks = [Option<f32>; MARKS];
 
 const ALL: [Mark; MARKS] =
-    [Mark::Knee, Mark::KneeGap, Mark::Hip, Mark::Back, Mark::Shin, Mark::ShinGap, Mark::Arm, Mark::Thigh];
+    [Mark::Knee, Mark::KneeGap, Mark::Hip, Mark::Back, Mark::Shin, Mark::ShinGap, Mark::Arm, Mark::Thigh, Mark::Arc];
 
 /// Все числа позы. `front` — какая нога впереди на доске.
 pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
@@ -70,6 +75,7 @@ pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
             (one, other) => one.or(other),
         },
         Mark::Thigh => both(&|side| Some(-pose.thigh(side)?.forward)),
+        Mark::Arc => None, // это число поворота, а не позы
     })
 }
 
@@ -111,6 +117,8 @@ pub const BOARD: &[Rule] = &[
     rule("задняя рука", When::Turn, Mark::Arm, Need::AtMost(55.0), "Рука. К бедру.", "Рука на месте."),
     rule("таз на носках", When::Toe, Mark::Hip, Need::AtMost(35.0), "Таз вперёд.", "Хорошо, таз над доской."),
     rule("колени на носках", When::Toe, Mark::Knee, Need::AtLeast(35.0), "Мягче колени.", "Колени работают."),
+    rule("дуга на пятках", When::Heel, Mark::Arc, Need::AtLeast(60.0), "На пятках держи дольше.", "Дуги ровные."),
+    rule("дуга на носках", When::Toe, Mark::Arc, Need::AtLeast(60.0), "На носках держи дольше.", "Дуги ровные."),
 ];
 
 pub const SKI: &[Rule] = &[
@@ -118,6 +126,8 @@ pub const SKI: &[Rule] = &[
     rule("ноги вместе", When::Turn, Mark::ShinGap, Need::AtMost(12.0), "Обе ноги на кант.", "Ноги идут вместе."),
     rule("колени", When::Turn, Mark::Knee, Need::AtLeast(15.0), "Мягче колени.", "Колени работают."),
     rule("руки", When::Turn, Mark::Arm, Need::AtMost(70.0), "Руки ниже и вперёд.", "Руки на месте."),
+    rule("дуга влево", When::Left, Mark::Arc, Need::AtLeast(60.0), "Влево веди дольше.", "Дуги ровные."),
+    rule("дуга вправо", When::Right, Mark::Arc, Need::AtLeast(60.0), "Вправо веди дольше.", "Дуги ровные."),
 ];
 
 pub const SQUAT: &[Rule] = &[
@@ -134,7 +144,7 @@ pub const SQUAT: &[Rule] = &[
 ];
 
 /// Правил ни в одной таблице не больше.
-pub const RULES: usize = 4;
+pub const RULES: usize = 6;
 
 impl Sport {
     pub fn rules(self) -> &'static [Rule] {
@@ -251,9 +261,9 @@ impl Coach {
         Some(self.rules[place].ask)
     }
 
-    /// Итог: правило, сколько раз смотрели и сколько вышло.
-    pub fn tallies(&self) -> impl Iterator<Item = (&'static Rule, Tally)> + '_ {
-        self.rules.iter().zip(self.tallies).filter(|(_, tally)| tally.seen > 0)
+    /// Как дела с каждым правилом, по порядку таблицы.
+    pub fn tallies(&self) -> &[Tally; RULES] {
+        &self.tallies
     }
 }
 
@@ -316,7 +326,7 @@ mod tests {
         for number in 0..10 {
             assert_eq!(coach.look(number * 6_000_000, &[When::Heel, When::Turn], &[None; MARKS]), None);
         }
-        assert_eq!(coach.tallies().count(), 0);
+        assert!(coach.tallies().iter().all(|tally| tally.seen == 0));
     }
 
     #[test]

@@ -51,19 +51,24 @@ const SHORTEST_S: f32 = 0.45;
 pub struct Turns {
     sight: Sight,
     smooth: Smooth,
+    /// Когда число поднялось над нижним порогом: отсюда и длится поворот, если он состоится.
+    rise: Option<(Side, i64)>,
     going: Option<Turn>,
 }
 
 impl Turns {
     pub fn new(sight: Sight) -> Self {
-        Turns { sight, smooth: Smooth::default(), going: None }
+        Turns { sight, smooth: Smooth::default(), rise: None, going: None }
     }
 
     pub fn next(&mut self, at_us: i64, swing: f32, dt: f32) -> Now {
         let swing = self.smooth.next(swing, dt, self.sight.smooth_s);
         let (side, size) = if swing > 0.0 { (Side::Left, swing) } else { (Side::Right, -swing) };
         let entered = size > self.sight.enter;
-        let begun = Turn { side, from_us: at_us, to_us: at_us, apex_us: at_us, most: size };
+        let rise = self.rise.filter(|(rising, _)| *rising == side && size >= self.sight.leave);
+        self.rise = rise.or((size >= self.sight.leave).then_some((side, at_us)));
+        let from_us = self.rise.map_or(at_us, |(_, since)| since);
+        let begun = Turn { side, from_us, to_us: at_us, apex_us: at_us, most: size };
         match &mut self.going {
             None if entered => {
                 self.going = Some(begun);
