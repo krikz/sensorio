@@ -94,6 +94,19 @@ fn every_turn_is_found_with_its_side() {
     let story = Setup { lost: 0.05, seed: 3, ..Setup::default() }.ride(40.5, carving(|_| 60.0));
     let sides = sides(&story);
     assert_eq!(sides.len(), 20, "{sides:?}");
+    // едет, подогнув колени, голени вперёд на 5°, — а дуги всё равно ровные
+    let arcs = |side: Side| -> f32 {
+        story
+            .events
+            .iter()
+            .filter_map(|(_, event)| if let Event::Turn(turn, _) = event { Some(turn) } else { None })
+            .skip(6)
+            .filter(|turn| turn.side == side)
+            .map(|turn| turn.seconds())
+            .sum()
+    };
+    let even = arcs(Side::Left) / arcs(Side::Right);
+    assert!((0.9..1.1).contains(&even), "пятки к носкам {even}");
     assert!(sides
         .iter()
         .enumerate()
