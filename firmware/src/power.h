@@ -1,0 +1,33 @@
+/* Аккумулятор, светодиод, толчок и сон. */
+#ifndef SENSORIO_POWER_H
+#define SENSORIO_POWER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+int power_init(void);
+
+/* «Я жив». Главный цикл зовёт это не реже раза в секунду; промолчал десять - чип перезапустится. */
+void power_alive(void);
+
+/* Померить аккумулятор. Раз в полминуты хватает. На зарядке его не видно, остаётся прежнее. */
+void power_measure(void);
+
+/* Аккумулятор. Ещё не знаем (с самого включения на зарядке) - 0 мВ и POWER_UNKNOWN процентов. */
+#define POWER_UNKNOWN 0xff
+uint16_t power_millivolts(void);
+uint8_t power_percent(void);
+
+/* SENSORIO_CHARGING и SENSORIO_LOW. */
+uint8_t power_state(void);
+
+/* Толкнуть моторчиком, не дольше секунды. */
+void power_push(uint16_t milliseconds);
+
+/* Мигнуть столько раз. */
+void power_blink(uint8_t times);
+
+/* Глубокий сон: чип выключен, разбудит толчок. Не возвращается. */
+void power_off(void);
+
+#endif

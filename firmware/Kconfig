@@ -1,0 +1,10 @@
+config SENSORIO_REST_S
+	int "Через сколько секунд без толчка и без телефона датчик выключается"
+	default 300
+
+# у самого Zephyr - 448, из них заняты 392
+config BT_CTLR_RX_PRIO_STACK_SIZE
+	int
+	default 640
+
+source "Kconfig.zephyr"

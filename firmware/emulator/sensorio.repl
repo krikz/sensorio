@@ -1,0 +1,33 @@
+using "platforms/cpus/nrf52840.repl"
+
+// Паспорт чипа: размер страницы флеша, адрес радио. Заполняет run.resc.
+ficr: Memory.MappedMemory @ sysbus 0x10000000
+    size: 0x1000
+
+// Настройки чипа, которые переживают сброс (вывод RESET, NFC).
+uicr: Memory.MappedMemory @ sysbus 0x10001000
+    size: 0x1000
+
+nvmc: Miscellaneous.Nrf52Flash @ sysbus 0x4001E000
+
+saadc: Miscellaneous.Nrf52Adc @ sysbus 0x40007000
+    IRQ -> nvic@7
+
+off: Miscellaneous.Nrf52SystemOff @ gpio0 2
+    clock: clock
+    watchdog: wdt
+    cpu: cpu
+    pin: 2
+
+// Модуль датчика на выводах платы ProMicro, как в app.overlay.
+lsm: Sensors.LSM6DS3 @ twi0 0x6B
+    INT1 -> gpio0@2 | off@0
+
+motor: Miscellaneous.Watched @ gpio0 13
+
+led: Miscellaneous.Watched @ gpio0 15
+
+gpio0:
+    13 -> motor@0
+    15 -> led@0
+    17 -> lsm@0

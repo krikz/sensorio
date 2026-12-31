@@ -4,3 +4,5 @@
 .vscode/launch.json
 .vscode/ipch
 core/target
+build
+__pycache__

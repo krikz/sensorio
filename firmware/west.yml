@@ -1,0 +1,9 @@
+# Zephyr, на котором собирается прошивка, и ровно те его модули, которые ей нужны. Рабочая папка - README.md.
+manifest:
+  projects:
+    - name: zephyr
+      url: https://github.com/zephyrproject-rtos/zephyr
+      revision: v4.5.1
+      clone-depth: 1
+      import:
+        name-allowlist: [cmsis_6, hal_nordic, mbedtls, picolibc, tf-psa-crypto]
