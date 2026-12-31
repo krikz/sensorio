@@ -118,8 +118,10 @@ pub const BY_KNEE: Dip = Dip { down: 45.0, risen: 20.0 };
 pub const BY_THIGH: Dip = Dip { down: 25.0, risen: 12.0 };
 /// Встал — это и когда от глубины осталась такая доля: телефон в кармане за подход съезжает.
 const RISEN_SHARE: f32 = 0.4;
-/// Быстрее не приседают, мкс: это шаг, бедро и колено ходят в нём так же далеко.
-const STEP_US: i64 = 800_000;
+/// Быстрее не приседают, мкс: это шаг, бедро и колено ходят в нём так же далеко. И мельче не приседают нарочно: человек
+/// просто переступил, — доля от порога приседания.
+const STEP_US: i64 = 650_000;
+const SWAY_SHARE: f32 = 0.7;
 
 /// Приседания: ушёл вниз и вернулся.
 #[derive(Clone, Copy, Debug, Default)]
@@ -129,13 +131,23 @@ pub struct Reps {
     deepest: f32,
 }
 
+/// Человек опустился и встал.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rep {
+    /// Присел; самое большее, °.
+    Full(f32),
+    /// Начал приседать и раздумал.
+    Half(f32),
+}
+
 impl Reps {
-    /// `bend` — сгиб колена или наклон бедра. Кончилось приседание — его глубина; `deeper` — ниже, чем до сих пор в этом.
-    pub fn next(&mut self, at_us: i64, bend: f32, dip: Dip) -> (Option<f32>, bool) {
+    /// `bend` — сгиб колена или наклон бедра. Кончилось приседание — какое; `deeper` — ниже, чем до сих пор в этом.
+    pub fn next(&mut self, at_us: i64, bend: f32, dip: Dip) -> (Option<Rep>, bool) {
         if bend < dip.risen.max(self.deepest * RISEN_SHARE) {
             let Reps { since_us, deepest } = core::mem::take(self);
             let slow = since_us.is_some_and(|since_us| at_us - since_us >= STEP_US);
-            return ((slow && deepest > dip.down).then_some(deepest), false);
+            let rep = if deepest > dip.down { Rep::Full(deepest) } else { Rep::Half(deepest) };
+            return ((slow && deepest > dip.down * SWAY_SHARE).then_some(rep), false);
         }
         self.since_us.get_or_insert(at_us);
         let deeper = bend > self.deepest;
@@ -195,7 +207,7 @@ mod tests {
     fn squat(dip: Dip, bend: impl Fn(f32) -> f32, seconds: f32) -> ([f32; 64], usize) {
         let (mut reps, mut depths, mut count) = (Reps::default(), [0.0; 64], 0);
         for step in 0..(seconds / DT) as i64 {
-            if let (Some(depth), _) = reps.next(step * 20_000, bend(step as f32 * DT), dip) {
+            if let (Some(Rep::Full(depth)), _) = reps.next(step * 20_000, bend(step as f32 * DT), dip) {
                 depths[count] = depth;
                 count += 1;
             }

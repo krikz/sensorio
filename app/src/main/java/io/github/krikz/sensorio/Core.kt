@@ -20,6 +20,9 @@ internal object Core {
         core: Long, place: Int, atUs: Long, gx: Float, gy: Float, gz: Float, ax: Float, ay: Float, az: Float,
     )
 
+    /** Давление воздуха по барометру телефона, гПа: повороты считаются, только пока человек едет вниз. */
+    @JvmStatic external fun pressed(core: Long, atUs: Long, hpa: Float)
+
     /** Примерить датчики; надетые — битами по порядку [Place]. Ядро дождётся всех и скажет, что делать. */
     @JvmStatic external fun fit(core: Long, worn: Int)
 

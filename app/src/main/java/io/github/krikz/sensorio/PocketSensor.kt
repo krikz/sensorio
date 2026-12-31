@@ -9,15 +9,17 @@ import android.os.Handler
 import android.os.SystemClock
 import kotlin.math.abs
 
-/** Гироскоп и акселерометр самого телефона: в кармане он видит, как поворачивает тело. */
+/** Гироскоп и акселерометр самого телефона: в кармане он видит, как поворачивает тело. Есть барометр — и едет ли оно вниз. */
 class PocketSensor(
     context: Context,
     private val work: Handler,
     private val moved: (atUs: Long, gyro: FloatArray, accel: FloatArray) -> Unit,
+    private val pressed: (atUs: Long, hpa: Float) -> Unit,
 ) : SensorEventListener {
     private val manager = context.getSystemService(SensorManager::class.java)
     private val gyro = manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
     private val accel = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    private val barometer = manager.getDefaultSensor(Sensor.TYPE_PRESSURE)
     private val pull = FloatArray(3)
     private var pulled = false
     private var shiftNs: Long? = null
@@ -27,6 +29,7 @@ class PocketSensor(
         if (gyro == null || accel == null) return false
         pulled = false
         shiftNs = null
+        barometer?.let { manager.registerListener(this, it, BREATH_US, work) }
         manager.registerListener(this, accel, STEP_US, work)
         return manager.registerListener(this, gyro, STEP_US, work)
     }
@@ -37,6 +40,10 @@ class PocketSensor(
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
             event.values.copyInto(pull, endIndex = 3)
             pulled = true
+            return
+        }
+        if (event.sensor.type == Sensor.TYPE_PRESSURE) {
+            pressed(SystemClock.elapsedRealtimeNanos() / 1000, event.values[0]) // секунда туда-сюда высоте не важна
             return
         }
         if (!pulled) return
@@ -51,5 +58,6 @@ class PocketSensor(
 
     private companion object {
         const val STEP_US = 10_000
+        const val BREATH_US = 200_000
     }
 }

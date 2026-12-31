@@ -200,6 +200,15 @@ impl Coach {
         }
     }
 
+    /// Можно ли сказать что-то кроме правил: молчим ли уже столько. Можно — значит, уже говорят.
+    pub fn quiet(&mut self, at_us: i64, for_us: i64) -> bool {
+        let quiet = at_us - self.said_us >= for_us;
+        if quiet {
+            self.said_us = at_us;
+        }
+        quiet
+    }
+
     /// Момент настал: числа — и что сказать, если пора.
     pub fn look(&mut self, at_us: i64, whens: &[When], marks: &Marks) -> Option<&'static str> {
         let mut fresh = [None; RULES];

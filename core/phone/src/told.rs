@@ -148,7 +148,11 @@ pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
         return set(run);
     }
     let count = u32::from(run.turns());
-    let mut said = format!("{} {}.", in_words(count), counted(count, "поворот", "поворота", "поворотов"));
+    let mut said = format!("{} {}", in_words(count), counted(count, "поворот", "поворота", "поворотов"));
+    if let Some(metres) = run.drop_m.map(|drop| drop.round() as u32).filter(|metres| *metres > 1) {
+        said += &format!(", вниз на {metres} {}", counted(metres, "метр", "метра", "метров"));
+    }
+    said += ".";
     if run.left.count > 0 && run.right.count > 0 {
         let first = if sport == Sport::Board { front } else { Side::Left };
         let arcs = |side: Side| if side == Side::Left { run.left } else { run.right };

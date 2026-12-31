@@ -6,9 +6,10 @@
 use crate::body::{Fitting, Lean, Misfit, Mount, Place, Pose, Side, PLACES};
 use crate::clock::Clock;
 use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES};
+use crate::height::Height;
 use crate::math::{degrees, Quat, Smooth};
 use crate::packet;
-use crate::turns::{Now, Reps, Turn, Turns, BY_EDGE, BY_KNEE, BY_THIGH, BY_YAW};
+use crate::turns::{Now, Rep, Reps, Turn, Turns, BY_EDGE, BY_KNEE, BY_THIGH, BY_YAW};
 
 /// Шаг позы и насколько она отстаёт, мкс.
 const STEP_US: i64 = 20_000;
@@ -120,6 +121,8 @@ pub struct Run {
     pub to_us: i64,
     pub left: Arcs,
     pub right: Arcs,
+    /// Насколько спустился, м; барометра в телефоне нет — пусто.
+    pub drop_m: Option<f32>,
     pub reps: u16,
     /// Глубину мерил телефон в кармане: не до параллели, а как в других приседаниях этого подхода.
     pub by_phone: bool,
@@ -185,6 +188,9 @@ const NEARLY_FLAT: f32 = 25.0;
 const NEUTRAL_SHARE: f32 = 0.3;
 /// На столько секунд сглажены поворот и кант, когда ищем прямую.
 const SLOW_S: f32 = 0.5;
+/// Телефон в кармане: мельче такой доли своего обычного приседания — не приседание, %. И говорить об этом — не чаще, мкс.
+const A_SQUAT: f32 = 50.0;
+const HALF_US: i64 = 3_000_000;
 /// Числа поворота сглажены на столько секунд: снег трясёт ногу.
 const EASE_S: f32 = 0.1;
 /// Столько без поворотов — спуск кончился, мкс; поворотов меньше — и спуска не было.
@@ -220,6 +226,9 @@ pub struct Trainer {
     /// Прошлый поворот и нынешний спуск.
     last: Option<Turn>,
     run: Run,
+    /// Высота по барометру телефона — и с какой начат спуск, м.
+    height: Height,
+    top_m: Option<f32>,
     coach: Coach,
     /// Приседает с одним телефоном в кармане: с какого времени он стоит спокойно и видели ли уже стойку.
     calm_us: Option<i64>,
@@ -253,6 +262,8 @@ impl Trainer {
             deepest: [None; MARKS],
             last: None,
             run: Run::default(),
+            height: Height::default(),
+            top_m: None,
             coach: Coach::new(sport),
             calm_us: None,
             levelled: false,
@@ -281,6 +292,11 @@ impl Trainer {
         let track = &mut self.tracks[place as usize];
         track.push(at_us, turn);
         track.heard_us = at_us;
+    }
+
+    /// Высота телефона, м, — от чего угодно: считается, только пока человек едет вниз. Нет барометра — считается всегда.
+    pub fn rose(&mut self, at_us: i64, metres: f32) {
+        self.height.next(at_us, metres);
     }
 
     /// Примерить надетые датчики: дождаться всех, постоять, присесть. Телефона в кармане это не касается: он не пристёгнут,
@@ -577,12 +593,17 @@ impl Trainer {
                     self.deepest = now_marks;
                 }
             }
+            Now::Done(_) if self.height.sinks() == Some(false) => {} // повернулся, но не едет
             Now::Done(turn) => {
                 let mut marks = self.deepest;
                 let last = self.last.filter(|last| last.side != turn.side && turn.from_us - last.to_us < LINKED_US);
                 marks[Mark::Arc as usize] = last.map(|last| 100.0 * turn.seconds() / last.seconds());
                 self.last = Some(turn);
+                if self.run.turns() == 0 {
+                    self.top_m = self.height.before();
+                }
                 self.run.add(&turn);
+                self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
                 tell(Event::Turn(turn, marks));
                 let side = match (self.sport, turn.side == self.front, turn.side) {
                     (Sport::Board, true, _) => When::Heel,
@@ -649,20 +670,32 @@ impl Trainer {
         let Some((bend, dip)) = knee.map(|knee| (knee, BY_KNEE)).or(thigh.map(|thigh| (thigh, BY_THIGH))) else {
             return;
         };
-        let (depth, deeper) = self.reps.next(at_us, bend, dip);
+        let (rep, deeper) = self.reps.next(at_us, bend, dip);
         if deeper {
             self.deepest = marks;
         }
-        if let Some(depth) = depth {
-            let mut marks = self.deepest;
-            if self.by_phone() {
-                marks[Mark::Thigh as usize] = Some(self.as_usual(depth));
+        let Some(rep) = rep else { return };
+        let mut marks = self.deepest;
+        let full = match rep {
+            Rep::Half(_) => false,
+            Rep::Full(depth) if self.by_phone() => {
+                let share = self.as_usual(depth);
+                marks[Mark::Thigh as usize] = Some(share);
+                share >= A_SQUAT
             }
-            self.run.reps += 1;
-            tell(Event::Rep(self.run.reps, marks));
-            if let Some(words) = self.coach.look(at_us, &[When::Rep], &marks) {
-                tell(Event::Say(words));
+            Rep::Full(_) => true,
+        };
+        if !full {
+            // пока он не присел и дважды, это не поблажка себе, а человек устраивается
+            if self.run.reps > 1 && self.coach.quiet(at_us, HALF_US) {
+                tell(Event::Say("Мелко, не считаю."));
             }
+            return;
+        }
+        self.run.reps += 1;
+        tell(Event::Rep(self.run.reps, marks));
+        if let Some(words) = self.coach.look(at_us, &[When::Rep], &marks) {
+            tell(Event::Say(words));
         }
     }
 
