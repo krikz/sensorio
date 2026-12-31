@@ -1,0 +1,12 @@
+[package]
+name = "sensorio-motion"
+description = "Датчики на теле: поза, повороты и что подсказать. Одно ядро для датчика, телефона и компьютера"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+libm = "0.2"
+# Ориентация по гироскопу и акселерометру: VQF (Laidig, Seel, 2023), перенос на Rust без std, MIT
+vqf-rs = { version = "0.3", default-features = false, features = ["f32", "libm", "motion-bias-estimation"] }

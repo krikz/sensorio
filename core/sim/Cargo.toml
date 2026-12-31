@@ -1,0 +1,12 @@
+[package]
+name = "sensorio-sim"
+description = "Человек с датчиками, которых ещё нет: движение — в показания LSM6DS3, в радио и в ядро"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sensorio-device = { path = "../device" }
+sensorio-motion = { path = "../motion" }
