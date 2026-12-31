@@ -17,7 +17,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+    <!-- сто отсчётов в секунду можно и так; это право открывает службе вид «здоровье», без которого датчики в кармане молчат -->
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" tools:ignore="HighSamplingRate" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
@@ -31,9 +32,12 @@
     <application
         android:name=".App"
         android:allowBackup="false"
-        android:icon="@mipmap/icon"
+        android:dataExtractionRules="@xml/backup"
+        android:fullBackupContent="false"
+        android:icon="@drawable/icon"
         android:label="@string/app_name"
-        android:theme="@style/Theme.Sensorio">
+        android:theme="@style/Theme.Sensorio"
+        tools:targetApi="s">
 
         <activity
             android:name=".MainActivity"
