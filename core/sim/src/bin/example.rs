@@ -1,7 +1,7 @@
 //! Пример для приложения: человек с шестью датчиками примеряет их и едет. Печатает запись в том виде, в каком её пишет сам
 //! телефон (`app`, `Recorder.kt`); первая строка — о чём она.
 //!
-//! `cargo run --release -p sensorio-sim --bin example | gzip -9 > ../app/src/main/assets/example.rec`
+//! `cargo run --release -p sensorio-sim --bin example | gzip -9n > ../app/src/main/assets/example.rec`
 //!
 //! Сначала ноги на пятках прямые — тренер просит сесть; сел — хвалит; потом взлетает задняя рука.
 
@@ -39,9 +39,10 @@ fn ride(second: f64) -> Angles {
     }
 }
 
+const PLACES: [Place; 6] = [LEGS[0], LEGS[1], LEGS[2], LEGS[3], LEGS[4], Place::RightArm];
+
 fn main() {
-    let places = [LEGS[0], LEGS[1], LEGS[2], LEGS[3], LEGS[4], Place::RightArm];
-    let (_, air) = Setup { places: &places, seed: 2027, ..Setup::default() }.air(RIDE_S, ride);
+    let (_, air) = Setup { places: &PLACES, seed: 2027, ..Setup::default() }.air(RIDE_S, ride);
     let mut rows: Vec<(i64, String)> = air
         .heard
         .iter()
@@ -53,7 +54,10 @@ fn main() {
             (*at_us, format!("P,{at_us},{},{hex}", *place as u8))
         })
         .collect();
-    for (second, what) in [(FIT_S, "fit"), (GO_S, "go"), (START_S + RIDE_S - 0.5, "stop")] {
+    let worn = PLACES.iter().fold(0, |bits, &place| bits | 1 << place as u32);
+    let pressed =
+        [(FIT_S, format!("fit {worn}")), (GO_S, format!("go {worn}")), (START_S + RIDE_S - 0.5, "stop".into())];
+    for (second, what) in pressed {
         let at_us = (second * 1e6) as i64;
         rows.push((at_us, format!("C,{at_us},{what}")));
     }
@@ -74,8 +78,7 @@ mod tests {
 
     #[test]
     fn the_example_tells_its_story() {
-        let places = [LEGS[0], LEGS[1], LEGS[2], LEGS[3], LEGS[4], Place::RightArm];
-        let story = Setup { places: &places, seed: 2027, ..Setup::default() }.ride(RIDE_S, ride);
+        let story = Setup { places: &PLACES, seed: 2027, ..Setup::default() }.ride(RIDE_S, ride);
         let said: Vec<_> = story.said().into_iter().map(|(_, words)| words).collect();
         println!("{:?}", story.said());
         assert_eq!(said, [BOARD[0].ask, BOARD[0].praise, BOARD[1].ask, BOARD[1].praise]);

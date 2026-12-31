@@ -20,8 +20,11 @@ internal object Core {
         core: Long, place: Int, atUs: Long, gx: Float, gy: Float, gz: Float, ax: Float, ay: Float, az: Float,
     )
 
-    /** 0 — ждать, 1 — примерка, 2 — поехали. */
-    @JvmStatic external fun stage(core: Long, stage: Int)
+    /** Примерить датчики; надетые — битами по порядку [Place]. Ядро дождётся всех и скажет, что делать. */
+    @JvmStatic external fun fit(core: Long, worn: Int)
+
+    /** Поехали с этими датчиками; о том, кто не откликнется, ядро скажет. */
+    @JvmStatic external fun go(core: Long, worn: Int)
 
     /** События с прошлого раза, по строке JSON на каждое. */
     @JvmStatic external fun run(core: Long, nowUs: Long): String?

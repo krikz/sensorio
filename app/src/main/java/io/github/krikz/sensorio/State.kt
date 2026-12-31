@@ -57,6 +57,14 @@ data class State(
     val trouble: String? = null,
     val record: String? = null,
 ) {
+    /** Надетые датчики: на каком месте какой. */
+    val sensors: Map<Place, Worn>
+        get() = buildMap { worn.forEach { one -> one.place?.let { put(it, one) } } }
+
+    /** Кого из них пока не слышно; в примере датчики — из записи. */
+    val absent: Set<Place>
+        get() = if (example) emptySet() else sensors.filterValues { !it.alive }.keys
+
     /** Какая часть тела — телефон: приседают с ним в кармане штанов, и это бедро; повороты видны и по тазу. */
     val phone: Place?
         get() = when {

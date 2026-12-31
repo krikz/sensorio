@@ -6,6 +6,7 @@ import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
 import java.io.BufferedReader
+import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,10 +26,16 @@ class Trainer(private val context: Context) {
 
     private val voice = Voice(context)
     private val pocket = PocketSensor(context, work, ::pocketMoved)
-    private val radio = Radio(context, work, ::found, ::changed, ::packet)
+    private val radio = Radio(context, work, ::found, ::silent, ::packet)
     private var core = 0L
     private var record: Recorder? = null
     private var example: BufferedReader? = null
+
+    /** Кто надет — битами по порядку мест. */
+    private var worn = 0
+
+    /** Нажали «Поехали», а посадки на сегодня нет: сперва примерка, потом сами едем дальше. */
+    private var thenGo = false
 
     // ------------------------------------------------------------------ что просит экран
 
@@ -57,21 +64,18 @@ class Trainer(private val context: Context) {
     }
 
     /** Примерить датчики: постоять и трижды присесть. */
-    fun fit() = begin(Stage.Fitting, "Встань прямо и постой спокойно.")
+    fun fit() = begin(Stage.Fitting)
 
-    fun go() = if (screen.value.sport == Sport.Squat) {
-        begin(Stage.Going, "Положи телефон в карман штанов и встань прямо.")
-    } else {
-        begin(Stage.Going, "Поехали.")
-    }
+    /** Поехали. */
+    fun go() = begin(Stage.Going)
 
     /** Показать на примере: записанная поездка с шестью датчиками. */
     fun example() {
         work.post {
             if (core != 0L) return@post
-            open(Stage.Going, Sport.Board, true)
+            open(Sport.Board, true)
             example = Recorder.open(context.assets.open("example.rec")).also { it.readLine() }
-            screen.update { it.copy(example = true) }
+            screen.update { it.copy(example = true, stage = Stage.Fitting) }
             work.post(play)
         }
     }
@@ -108,32 +112,53 @@ class Trainer(private val context: Context) {
             .apply()
     }
 
-    private fun begin(stage: Stage, words: String) {
+    private fun begin(asked: Stage) {
         work.post {
             if (core != 0L) return@post
             val now = screen.value
-            val worn = now.worn.filter { it.place != null }
+            val sensors = now.sensors
             val listens = now.phone != null && pocket.listen()
-            if (!listens && worn.isEmpty()) {
+            if (!listens && sensors.isEmpty()) {
                 screen.update { it.copy(trouble = "Слушать некого: положи телефон в карман или надень датчики.") }
                 return@post
             }
-            open(stage, now.sport, now.leftFront)
+            open(now.sport, now.leftFront)
             record = Recorder(context, "${now.sport}, ${if (now.leftFront) "левая" else "правая"} впереди, ${BuildConfig.VERSION_NAME}")
-            record?.pressed(nowUs(), stage.name)
-            if (!radio.want(worn.map { it.address })) screen.update { it.copy(trouble = "Включи Bluetooth: датчиков не слышно.") }
+            if (!radio.want(sensors.values.map { it.address })) {
+                screen.update { it.copy(trouble = "Включи Bluetooth: датчиков не слышно.") }
+            }
             PocketService.start(context)
-            voice.say(words)
+            worn = sensors.keys.fold(0) { bits, place -> bits or (1 shl place.ordinal) }
+            val known = mounts(sensors)
+            thenGo = asked == Stage.Going
+            if (thenGo && known != null) {
+                Core.wear(core, known)
+                ride()
+            } else {
+                start(Stage.Fitting)
+            }
             work.postDelayed(step, STEP_MS)
         }
     }
 
-    private fun open(stage: Stage, sport: Sport, leftFront: Boolean) {
+    private fun open(sport: Sport, leftFront: Boolean) {
         core = Core.create(sport.ordinal, leftFront)
-        mounts()?.let { Core.wear(core, it) }
-        Core.stage(core, if (stage == Stage.Fitting) 1 else 2)
-        screen.update {
-            it.copy(stage = stage, turns = emptyList(), reps = 0, said = "", report = null, trouble = null, record = null)
+        screen.update { it.copy(turns = emptyList(), reps = 0, said = "", report = null, trouble = null, record = null) }
+    }
+
+    /** Примерка или дорога — ядру, в запись и на экран. */
+    private fun start(stage: Stage) {
+        if (stage == Stage.Fitting) Core.fit(core, worn) else Core.go(core, worn)
+        record?.began(nowUs(), "${if (stage == Stage.Fitting) "fit" else "go"} $worn")
+        screen.update { it.copy(stage = stage, said = "") }
+    }
+
+    private fun ride() {
+        start(Stage.Going)
+        if (screen.value.sport == Sport.Squat && worn == 0) {
+            voice.say("Положи телефон в карман штанов и встань прямо.")
+        } else {
+            voice.say("Поехали.")
         }
     }
 
@@ -154,8 +179,27 @@ class Trainer(private val context: Context) {
         }
     }
 
-    private fun mounts(): FloatArray? = saved.getString("mounts", null)
-        ?.split(" ")?.map { it.toFloatOrNull() ?: Float.NaN }?.toFloatArray()
+    /** Как эти датчики сидят: примеряли сегодня — по девять чисел на место, кого-то не примеряли — `null`. */
+    private fun mounts(sensors: Map<Place, Worn>): FloatArray? {
+        val known = saved.getStringSet("fitted", null).orEmpty().associate { it.substringBefore('=') to it.substringAfter('=') }
+        val all = FloatArray(Place.entries.size * MOUNT) { Float.NaN }
+        sensors.forEach { (place, one) ->
+            val row = known[fitted(place, one)] ?: return null
+            row.split(" ").forEachIndexed { at, value -> all[place.ordinal * MOUNT + at] = value.toFloat() }
+        }
+        return all
+    }
+
+    private fun keepMounts() {
+        val all = Core.mounts(core) ?: return
+        val rows = screen.value.sensors.map { (place, one) ->
+            fitted(place, one) + "=" + all.drop(place.ordinal * MOUNT).take(MOUNT).joinToString(" ")
+        }
+        saved.edit().putStringSet("fitted", rows.toSet()).apply()
+    }
+
+    /** Посадка — на день: вечером датчики снимают, а утром надевают иначе. */
+    private fun fitted(place: Place, one: Worn) = "${LocalDate.now()} ${one.address} $place"
 
     // ------------------------------------------------------------------ датчики
 
@@ -170,26 +214,27 @@ class Trainer(private val context: Context) {
 
     private fun found(address: String, name: String, battery: Int?, trouble: String?) {
         if (screen.value.worn.none { it.address == address }) choose { it.copy(worn = it.worn + Worn(address, name)) }
-        screen.update { old ->
-            old.copy(worn = old.worn.map { if (it.address == address) it.copy(battery = battery, trouble = trouble) else it })
-        }
+        about(address) { it.copy(battery = battery, trouble = trouble) }
     }
 
-    private fun changed(address: String, alive: Boolean) = screen.update { old ->
-        old.copy(worn = old.worn.map { if (it.address == address) it.copy(alive = alive) else it })
+    private fun silent(address: String) = about(address) { it.copy(alive = false) }
+
+    private fun about(address: String, learned: (Worn) -> Worn) = screen.update { old ->
+        old.copy(worn = old.worn.map { if (it.address == address) learned(it) else it })
     }
 
     private fun packet(address: String, bytes: ByteArray, atUs: Long) {
-        val place = screen.value.worn.find { it.address == address }?.place
+        val one = screen.value.worn.find { it.address == address }
+        val place = one?.place
         if (core == 0L || place == null) return
         val told = Core.packet(core, place.ordinal, bytes, atUs)
         record?.packet(atUs, place, bytes)
-        val millivolts = told and 0xFFFF
-        if (told < 0 || millivolts == 0) return // ноль — мерить нечем
-        val battery = ((millivolts - EMPTY_MV) * 100 / (FULL_MV - EMPTY_MV)).coerceIn(0, 100) / 5 * 5
-        if (screen.value.worn.any { it.address == address && it.battery != battery }) {
-            screen.update { old -> old.copy(worn = old.worn.map { if (it.address == address) it.copy(battery = battery) else it }) }
-        }
+        if (told < 0) return
+        val millivolts = told and 0xFFFF // ноль — мерить нечем
+        val percent = ((millivolts - EMPTY_MV) * 100 / (FULL_MV - EMPTY_MV)).coerceIn(0, 100) / 5 * 5
+        val battery = if (millivolts == 0) one.battery else percent
+        if (!one.alive) screen.update { it.copy(trouble = null) }
+        if (!one.alive || one.battery != battery) about(address) { it.copy(alive = true, battery = battery) }
     }
 
     // ------------------------------------------------------------------ ядро
@@ -237,17 +282,14 @@ class Trainer(private val context: Context) {
                     Core.packet(core, place.toInt(), Recorder.bytes(hex), atUs)
                     advance(atUs)
                 }
-                "C" -> when (rest) {
-                    "fit" -> {
-                        Core.stage(core, 1)
-                        voice.say("Встань прямо и постой спокойно.")
-                        screen.update { it.copy(stage = Stage.Fitting) }
+                "C" -> {
+                    val what = rest.substringBefore(' ')
+                    worn = rest.substringAfter(' ', "0").toInt()
+                    when (what) {
+                        "fit" -> start(Stage.Fitting)
+                        "go" -> start(Stage.Going)
+                        "stop" -> stop()
                     }
-                    "go" -> {
-                        Core.stage(core, 2)
-                        screen.update { it.copy(stage = Stage.Going) }
-                    }
-                    "stop" -> stop()
                 }
             }
         }
@@ -279,14 +321,13 @@ class Trainer(private val context: Context) {
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
             "fitted" -> {
-                if (example == null) {
-                    saved.edit().putString("mounts", Core.mounts(core)?.joinToString(" ")).apply()
-                    work.post { stop() }
-                }
                 screen.update { it.copy(trouble = null) }
+                if (example == null) {
+                    keepMounts()
+                    work.post { if (thenGo && core != 0L) ride() else stop() }
+                }
             }
-            "gone" -> speak("Датчик пропал.")
-            "back" -> speak("Датчик снова тут.")
+            "gone", "back" -> speak(told.getString("say"))
         }
     }
 
@@ -296,6 +337,8 @@ class Trainer(private val context: Context) {
     }
 
     private companion object {
+        /** Чисел в посадке одного датчика. */
+        const val MOUNT = 9
         const val STEP_MS = 100L
         const val EMPTY_MV = 3400
         const val FULL_MV = 4150

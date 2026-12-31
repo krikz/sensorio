@@ -68,8 +68,14 @@ impl Phone {
         Phone { trainer: Trainer::new(sport, front), sport, front, own: Default::default() }
     }
 
-    pub fn trainer(&mut self) -> &mut Trainer {
-        &mut self.trainer
+    /// Примерить датчики, которые человек надел: они — битами по порядку мест.
+    pub fn fit(&mut self, worn: u32) {
+        self.trainer.fit(&places(worn));
+    }
+
+    /// Поехали с этими датчиками; ноль — с одним телефоном.
+    pub fn go(&mut self, worn: u32) {
+        self.trainer.go(&places(worn));
     }
 
     /// Пакет датчика; в нём ещё заряд и состояние.
@@ -129,6 +135,10 @@ impl Phone {
     }
 }
 
+fn places(bits: u32) -> Vec<Place> {
+    Place::ALL.into_iter().filter(|&place| bits >> place as u32 & 1 == 1).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,7 +147,7 @@ mod tests {
     #[test]
     fn a_phone_in_the_pocket_counts_turns() {
         let mut phone = Phone::new(Sport::Board, Side::Left);
-        phone.trainer().go();
+        phone.go(0);
         let (mut turns, mut runs) = (Vec::new(), Vec::new());
         for step in 0..119 * 40 {
             // телефон обещал 100 отсчётов в секунду, а отдаёт 119
@@ -168,7 +178,7 @@ mod tests {
     #[test]
     fn a_phone_in_the_trousers_counts_squats() {
         let mut phone = Phone::new(Sport::Squat, Side::Left);
-        phone.trainer().go();
+        phone.go(0);
         // угол бедра от стойки в каждую секунду; до двадцатой телефон на столе и в руках
         let thigh = |second: f32| -> f32 {
             if second < 20.0 {
@@ -211,13 +221,13 @@ mod tests {
     #[test]
     fn saved_mounts_come_back() {
         let mut phone = Phone::new(Sport::Ski, Side::Left);
-        phone.trainer().wear(Place::LeftShank, Mount::STRAIGHT);
+        phone.trainer.wear(Place::LeftShank, Mount::STRAIGHT);
         let saved = phone.mounts();
         assert_eq!(saved.len(), 9 * PLACES);
         let mut other = Phone::new(Sport::Ski, Side::Left);
         other.wear(&saved);
-        assert_eq!(other.trainer().mounts(), phone.trainer().mounts());
+        assert_eq!(other.trainer.mounts(), phone.trainer.mounts());
         other.wear(&[0.5; 9 * PLACES]); // мусор из памяти — не посадка
-        assert_eq!(other.trainer().mounts(), phone.trainer().mounts());
+        assert_eq!(other.trainer.mounts(), phone.trainer.mounts());
     }
 }

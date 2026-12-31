@@ -168,8 +168,10 @@ private fun Going(now: State) {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (now.said.isEmpty()) Plate else Sun).padding(18.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Words(now.said.ifEmpty { "Слушаю" }, if (now.said.isEmpty()) Mist else Ink, 24.sp, weight = FontWeight.Bold, align = TextAlign.Center)
+        val quiet = if (now.absent.isEmpty()) "Слушаю" else "Подключаю датчики"
+        Words(now.said.ifEmpty { quiet }, if (now.said.isEmpty()) Mist else Ink, 24.sp, weight = FontWeight.Bold, align = TextAlign.Center)
     }
+    if (now.absent.isNotEmpty()) Words("Жду: " + now.absent.joinToString { it.title }, Mist, 17.sp)
     when {
         now.stage == Stage.Fitting -> Unit
         now.sport == Sport.Squat -> Words("${now.reps}", Snow, 120.sp, Modifier.fillMaxWidth(), FontWeight.Bold, TextAlign.Center)

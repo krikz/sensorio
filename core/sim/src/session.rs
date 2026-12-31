@@ -7,11 +7,11 @@ use sensorio_motion::trainer::{Event, Trainer};
 use crate::{Air, Angles, Dice, Flaws, Ride, Sensor};
 
 /// Когда начинается сама езда, с: до неё — примерка.
-pub const START_S: f64 = 17.0;
+pub const START_S: f64 = 20.0;
 pub const FIT_S: f64 = 3.5;
-const SQUATS_S: f64 = 7.5;
+const SQUATS_S: f64 = 10.5;
 const SQUAT_S: f64 = 2.5;
-pub const GO_S: f64 = 16.5;
+pub const GO_S: f64 = 19.5;
 /// Датчик меряет столько раз в секунду.
 pub const RATE_HZ: f64 = 104.0;
 
@@ -131,11 +131,11 @@ impl Setup<'_> {
             let second = *now_us as f64 / 1e6;
             if !fit && second > FIT_S {
                 fit = true;
-                story.trainer.fit();
+                story.trainer.fit(self.places);
             }
             if !go && second > GO_S {
                 go = true;
-                story.trainer.go();
+                story.trainer.go(self.places);
             }
             story.trainer.heard(*place, bytes, *now_us).expect("пакет цел");
             let events = &mut story.events;

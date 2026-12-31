@@ -15,8 +15,9 @@ const STEP_US: i64 = 20_000;
 const LATE_US: i64 = 250_000;
 /// Дыра больше этой — датчика в этот момент не было, мкс.
 const GAP_US: i64 = 200_000;
-/// Столько датчика не слышно — о нём пора сказать, мкс.
+/// Столько датчика не слышно — о нём пора сказать, мкс. Откликнуться в первый раз — дольше: телефон зовёт их по одному.
 const GONE_US: i64 = 3_000_000;
+const JOIN_US: i64 = 20_000_000;
 /// Приседания видны по бёдрам.
 const THIGHS: [Place; 2] = [Place::LeftThigh, Place::RightThigh];
 /// Поворотов помним: треть секунды — хватает и на опоздание, и на скорость поворота.
@@ -96,7 +97,7 @@ pub enum Event {
     Misfit(Place, Misfit),
     /// Примерка кончилась, можно ехать.
     Fitted,
-    /// Датчик пропал — или нашёлся.
+    /// Датчик пропал или так и не откликнулся — и нашёлся.
     Gone(Place),
     Back(Place),
 }
@@ -140,14 +141,18 @@ impl Run {
 enum Stage {
     /// Ждём: углы видны, если датчики примерены, но никто никого не учит.
     Idle,
-    /// Человек стоит прямо; с какого времени — ровно.
-    Standing { calm_us: Option<i64> },
+    /// Примерка, но откликнулись ещё не все надетые.
+    Gathering,
+    /// Человек стоит прямо; с какого времени — ровно. Оно бывает и впереди: просьбу ещё дослушивают.
+    Standing { calm_us: i64 },
     /// Приседает: сколько раз уже и внизу ли сейчас.
     Squatting { done: u8, down: bool },
     /// Едет или занимается.
     Going,
 }
 
+/// Просьбу встать прямо слушают столько, мкс.
+const ASKED_US: i64 = 2_500_000;
 /// Стоять ровно столько, мкс, — и ровно это значит: быстрее стольких градусов в секунду не качается.
 const CALM_US: i64 = 2_000_000;
 const CALM: f32 = 25.0;
@@ -172,6 +177,9 @@ pub struct Trainer {
     sport: Sport,
     /// Какая нога на доске впереди.
     front: Side,
+    /// Какие датчики человек надел и с какого времени их ждём.
+    worn: [bool; PLACES],
+    waits_us: Option<i64>,
     tracks: [Track; PLACES],
     fittings: [Fitting; PLACES],
     mounts: [Option<Mount>; PLACES],
@@ -201,6 +209,8 @@ impl Trainer {
         Trainer {
             sport,
             front,
+            worn: [false; PLACES],
+            waits_us: None,
             tracks: [Track::EMPTY; PLACES],
             fittings: [Fitting::default(); PLACES],
             mounts: [None; PLACES],
@@ -243,14 +253,22 @@ impl Trainer {
         track.heard_us = at_us;
     }
 
-    /// Начать примерку: сперва постоять, потом присесть.
-    pub fn fit(&mut self) {
-        self.fittings = [Fitting::default(); PLACES];
-        self.stage = Stage::Standing { calm_us: None };
+    /// Примерить надетые датчики: дождаться всех, постоять, присесть. Телефона в кармане это не касается: он не пристёгнут,
+    /// и посадка, снятая сейчас, потом обманет.
+    pub fn fit(&mut self, worn: &[Place]) {
+        self.expect(worn);
+        self.stage = Stage::Gathering;
     }
 
-    /// Поехали. Примерку можно взять вчерашнюю — [`Trainer::wear`].
-    pub fn go(&mut self) {
+    /// Надеты эти: кто не откликнется, о том надо сказать.
+    fn expect(&mut self, worn: &[Place]) {
+        self.worn = Place::ALL.map(|place| worn.contains(&place));
+        self.waits_us = None;
+    }
+
+    /// Поехали с этими датчиками. Примерку можно взять прошлую — [`Trainer::wear`].
+    pub fn go(&mut self, worn: &[Place]) {
+        self.expect(worn);
         self.turns = None;
         self.reps = Reps::default();
         self.again();
@@ -264,10 +282,6 @@ impl Trainer {
     /// Приседания с одним телефоном в кармане штанов: примерять нечего, хватит и стойки.
     fn by_phone(&self) -> bool {
         self.sport == Sport::Squat && THIGHS.iter().all(|&place| self.mounts[place as usize].is_none())
-    }
-
-    pub fn stop(&mut self) {
-        self.stage = Stage::Idle;
     }
 
     /// Новый спуск — с чистого листа.
@@ -315,9 +329,14 @@ impl Trainer {
     }
 
     fn missing(&mut self, now_us: i64, tell: &mut dyn FnMut(Event)) {
+        let waits_us = *self.waits_us.get_or_insert(now_us);
         for place in Place::ALL {
             let track = &mut self.tracks[place as usize];
-            let gone = track.count > 0 && now_us - track.heard_us > GONE_US;
+            let gone = if track.count > 0 {
+                now_us - track.heard_us > GONE_US
+            } else {
+                self.worn[place as usize] && now_us - waits_us > JOIN_US
+            };
             if gone != track.gone {
                 track.gone = gone;
                 tell(if gone { Event::Gone(place) } else { Event::Back(place) });
@@ -338,26 +357,33 @@ impl Trainer {
         let middle =
             [Place::Pelvis, Place::Chest, Place::LeftThigh, Place::RightThigh, Place::LeftShank, Place::RightShank];
         self.pose.yaw = middle.iter().find_map(|&place| self.tracks[place as usize].yaw(at_us));
+        let worn = core::array::from_fn(|place| turns[place].filter(|_| self.worn[place]));
         match self.stage {
             Stage::Idle => {}
-            Stage::Standing { calm_us } => self.standing(at_us, calm_us, &turns, tell),
-            Stage::Squatting { done, down } => self.squatting(done, down, &turns, tell),
             Stage::Going if self.sport == Sport::Squat => self.lifting(at_us, tell),
             Stage::Going => self.riding(at_us, tell),
+            // кто-то ещё не откликнулся или пропал посреди примерки: без него она не кончится
+            _ if !self.gathered() => self.stage = Stage::Gathering,
+            Stage::Gathering => {
+                self.fittings = [Fitting::default(); PLACES];
+                self.stage = Stage::Standing { calm_us: at_us + ASKED_US };
+                tell(Event::Say("Встань прямо и постой спокойно."));
+            }
+            Stage::Standing { calm_us } => self.standing(at_us, calm_us, &worn, tell),
+            Stage::Squatting { done, down } => self.squatting(done, down, &worn, tell),
         }
     }
 
-    fn standing(
-        &mut self,
-        at_us: i64,
-        calm_us: Option<i64>,
-        turns: &[Option<Quat>; PLACES],
-        tell: &mut dyn FnMut(Event),
-    ) {
-        let Some(moves) = self.quickest(at_us, turns) else { return };
+    /// Все ли надетые на связи.
+    fn gathered(&self) -> bool {
+        self.worn.iter().zip(&self.tracks).all(|(worn, track)| !worn || track.alive())
+    }
+
+    fn standing(&mut self, at_us: i64, calm_us: i64, turns: &[Option<Quat>; PLACES], tell: &mut dyn FnMut(Event)) {
+        let Some(moves) = self.quickest(at_us, turns).filter(|_| at_us >= calm_us) else { return };
         if moves > CALM {
             self.fittings = [Fitting::default(); PLACES];
-            self.stage = Stage::Standing { calm_us: None };
+            self.stage = Stage::Standing { calm_us: at_us };
             return;
         }
         for (fitting, turn) in self.fittings.iter_mut().zip(turns) {
@@ -365,9 +391,7 @@ impl Trainer {
                 fitting.stand(*turn);
             }
         }
-        let since = calm_us.unwrap_or(at_us);
-        self.stage = Stage::Standing { calm_us: Some(since) };
-        if at_us - since >= CALM_US {
+        if at_us - calm_us >= CALM_US {
             self.stage = Stage::Squatting { done: 0, down: false };
             tell(Event::Say("Хорошо. Теперь три раза присядь, руки вперёд."));
         }
@@ -393,20 +417,20 @@ impl Trainer {
     }
 
     fn fitted(&mut self, tell: &mut dyn FnMut(Event)) {
-        let mut wrong = false;
-        for place in Place::ALL {
-            if self.tracks[place as usize].count == 0 || self.tracks[place as usize].gone {
-                continue;
-            }
+        let (mut wrong, mut slept) = (false, false);
+        for place in Place::ALL.into_iter().filter(|&place| self.worn[place as usize]) {
             match self.fittings[place as usize].mount(place) {
                 Ok(mount) => self.mounts[place as usize] = Some(mount),
                 Err(why) => {
                     wrong = true;
+                    slept |= why == Misfit::Restless;
                     tell(Event::Misfit(place, why));
                 }
             }
         }
-        if wrong {
+        if slept {
+            self.stage = Stage::Gathering; // стойку датчик проспал, и одними приседаниями её не вернуть
+        } else if wrong {
             for fitting in &mut self.fittings {
                 fitting.again();
             }

@@ -32,11 +32,14 @@ fn take(phone: &mut Phone, kind: &str, at_us: i64, rest: &str) -> Option<()> {
             let (number, hex) = rest.split_once(',')?;
             phone.packet(place(number)?, &bytes(hex)?, at_us)?;
         }
-        "C" => match rest {
-            "Fitting" | "fit" => phone.trainer().fit(),
-            "Going" | "go" => phone.trainer().go(),
-            _ => {}
-        },
+        "C" => {
+            let (what, worn) = rest.split_once(' ').unwrap_or((rest, "0"));
+            match what {
+                "fit" => phone.fit(worn.parse().ok()?),
+                "go" | "Going" => phone.go(worn.parse().ok()?), // первые записи — с большой буквы и без датчиков
+                _ => {}
+            }
+        }
         _ => {}
     }
     Some(())

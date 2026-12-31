@@ -12,8 +12,8 @@ import java.util.zip.GZIPOutputStream
 
 /**
  * Запись тренировки: по ней ядро и доводят. Строка — вид, время в микросекундах и дальше по виду:
- * `S` — отсчёт телефона (место, гироскоп, акселерометр), `P` — пакет датчика (место, байты), `C` — что нажали,
- * `E` — что ядро на это ответило.
+ * `S` — отсчёт телефона (место, гироскоп, акселерометр), `P` — пакет датчика (место, байты), `C` — началась примерка,
+ * `fit`, или дорога, `go`, и кто при этом надет, `E` — что ядро на это ответило.
  */
 class Recorder(context: Context, head: String) {
     val file: File
@@ -41,7 +41,7 @@ class Recorder(context: Context, head: String) {
         out.write("\n")
     }
 
-    fun pressed(atUs: Long, what: String) = out.write("C,$atUs,$what\n")
+    fun began(atUs: Long, what: String) = out.write("C,$atUs,$what\n")
 
     fun event(atUs: Long, line: String) = out.write("E,$atUs,$line\n")
 
