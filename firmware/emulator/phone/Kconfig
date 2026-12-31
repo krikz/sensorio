@@ -1,0 +1,13 @@
+config PHONE_LISTEN_S
+	int "Сколько секунд слушать движение в первый раз"
+	default 25
+
+config PHONE_AWAY_S
+	int "Сколько секунд не подходить, чтобы датчик уснул"
+	default 25
+
+config PHONE_LAST_S
+	int "Сколько секунд слушать после сна"
+	default 12
+
+source "Kconfig.zephyr"

@@ -1,0 +1,7 @@
+/* Стенд читает журнал из UART0, а не из USB. */
+/ {
+	chosen {
+		zephyr,console = &uart0;
+		zephyr,shell-uart = &uart0;
+	};
+};

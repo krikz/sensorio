@@ -1,0 +1,65 @@
+name: Прошивка
+on:
+  push:
+    branches: [main]
+    paths: ["firmware/**", "core/**", ".github/workflows/firmware.yml"]
+  pull_request:
+    paths: ["firmware/**", "core/**", ".github/workflows/firmware.yml"]
+
+env:
+  SDK: 1.0.1 # как в zephyr/SDK_VERSION
+  RENODE: 1.17.1
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ядро
+        working-directory: core
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal --target thumbv7em-none-eabihf
+          cargo +1.91.1 build --release -p sensorio-device --target thumbv7em-none-eabihf
+      - name: Сборщик
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build device-tree-compiler gperf
+          python3 -m venv ~/venv
+          ~/venv/bin/pip install west
+          echo ~/venv/bin >> "$GITHUB_PATH"
+          echo "ZEPHYR_SDK_INSTALL_DIR=$HOME/kit/zephyr-sdk-$SDK" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        id: kit
+        with:
+          path: ~/kit
+          key: kit-${{ env.SDK }}-${{ env.RENODE }}-${{ hashFiles('firmware/west.yml') }}
+      - name: Zephyr, компилятор и эмулятор
+        if: steps.kit.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/kit/manifest ~/kit/renode
+          cp firmware/west.yml ~/kit/manifest/
+          cd ~/kit
+          west init -l manifest
+          west update --narrow -o=--depth=1
+          sdk=https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v$SDK
+          curl -fsSL "$sdk/zephyr-sdk-${SDK}_linux-x86_64_minimal.tar.xz" | tar xJ
+          curl -fsSL "$sdk/toolchain_gnu_linux-x86_64_arm-zephyr-eabi.tar.xz" | tar xJ -C "zephyr-sdk-$SDK/gnu"
+          curl -fsSL "https://github.com/renode/renode/releases/download/v$RENODE/renode-$RENODE.linux-portable.tar.gz" \
+            | tar xz -C renode --strip-components=1
+      - name: Прошивка
+        run: |
+          pip install -r ~/kit/zephyr/scripts/requirements-base.txt
+          cd ~/kit
+          west build -b promicro_nrf52840/nrf52840/uf2 -d "$GITHUB_WORKSPACE/build/firmware" "$GITHUB_WORKSPACE/firmware"
+          cp "$GITHUB_WORKSPACE/build/firmware/zephyr/zephyr.uf2" "$GITHUB_WORKSPACE/build/sensorio.uf2"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sensorio-nrf52840
+          path: build/sensorio.uf2
+      - name: Стенд без железа
+        run: cd ~/kit && RENODE=~/kit/renode/renode "$GITHUB_WORKSPACE/firmware/emulator/run.sh" "$GITHUB_WORKSPACE/build/stand"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: stand
+          path: build/stand/out

@@ -1,0 +1,58 @@
+# Датчик и «телефон» в одном эфире. Пути - переменными, их даёт run.sh.
+# К $asleep датчик уже спит: его толкают, а ещё через пять секунд датчик движения зависает.
+$asleep ?= "72"
+$rest ?= "17"
+
+include $here/LSM6DS3.cs
+include $here/Nrf52Missing.cs
+include $here/Watched.cs
+logFile $out/renode.log true
+emulation CreateBLEMedium "air"
+
+mach create "sensor"
+machine LoadPlatformDescription $here/sensorio.repl
+connector Connect sysbus.radio air
+sysbus.uart0 CreateFileBackend $out/sensor.log true
+sysbus.twi0.lsm Motion $out/motion.csv
+sysbus.twi0.lsm Haste 1.013
+# паспорт чипа: nRF52840 третьей ревизии, 256 страниц по 4 КБ, адрес C0:11:22:33:44:55
+sysbus WriteDoubleWord 0x10000010 0x1000
+sysbus WriteDoubleWord 0x10000014 256
+sysbus WriteDoubleWord 0x100000A0 1
+sysbus WriteDoubleWord 0x100000A4 0x22334455
+sysbus WriteDoubleWord 0x100000A8 0xC011
+sysbus WriteDoubleWord 0x10000100 0x52840
+sysbus WriteDoubleWord 0x10000130 8
+sysbus WriteDoubleWord 0x10000134 3
+# новый: флеш пуст, вывод сброса и NFC загрузчик уже настроил
+sysbus.nvmc Erase 0x0 0x100000
+sysbus WriteDoubleWord 0x10001200 18
+sysbus WriteDoubleWord 0x10001204 18
+sysbus WriteDoubleWord 0x1000120C 0xFFFFFFFE
+# на аккумуляторе, а не на зарядке
+sysbus SetHookAfterPeripheralRead sysbus.clock "if offset == 0x438: value = 0"
+sysbus.gpio0.off Watch
+# после сброса чип начинает с той же прошивки (загрузчика на стенде нет), а память настроек остаётся, какой была
+macro reset
+"""
+    sysbus LoadELF $elf
+    cpu VectorTableOffset `sysbus GetSymbolAddress "_vector_table"`
+    cpu IsHalted false
+"""
+runMacro $reset
+
+mach create "phone"
+machine LoadPlatformDescription @platforms/cpus/nrf52840.repl
+connector Connect sysbus.radio air
+sysbus.uart0 CreateFileBackend $out/phone.log true
+sysbus LoadELF $phone
+cpu VectorTableOffset `sysbus GetSymbolAddress "_vector_table"`
+
+emulation SetGlobalQuantum "0.00001"
+emulation RunFor $asleep
+mach set "sensor"
+sysbus.twi0.lsm Knock
+emulation RunFor "5"
+sysbus.twi0.lsm Freeze
+emulation RunFor $rest
+quit

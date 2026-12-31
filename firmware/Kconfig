@@ -1,0 +1,5 @@
+config SENSORIO_REST_S
+	int "Через сколько секунд без толчка и без телефона датчик выключается"
+	default 300
+
+source "Kconfig.zephyr"
