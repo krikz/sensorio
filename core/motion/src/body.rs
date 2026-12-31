@@ -236,9 +236,11 @@ impl Pose {
         Some(self.shank(side)?.forward - self.thigh(side)?.forward)
     }
 
-    /// Насколько согнут таз к бедру, °.
-    pub fn hip(&self, side: Side) -> Option<f32> {
-        Some(self.lean(Place::Pelvis)?.forward - self.thigh(side)?.forward)
+    /// Насколько человек сложился в поясе, °: таз согнут сильнее, чем колени. Присесть низко — не сложиться.
+    pub fn waist(&self) -> Option<f32> {
+        let shins =
+            mean(self.shank(Side::Left).map(|lean| lean.forward), self.shank(Side::Right).map(|lean| lean.forward));
+        Some(self.lean(Place::Pelvis)?.forward - shins?)
     }
 
     /// Наклон спины вперёд, °: по груди, а нет там датчика — по тазу.
