@@ -119,7 +119,10 @@ private fun SensorRow(one: Worn, wear: (Place?) -> Unit) {
             .clickable(role = Role.DropdownList) { open = true }.padding(12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Words(one.name, Snow, 17.sp)
+        Column {
+            Words(one.name + (one.battery?.let { " · $it %" } ?: ""), Snow, 17.sp)
+            one.trouble?.let { Words(it, Berry, 14.sp) }
+        }
         Words(one.place?.title ?: "куда надет?", if (one.place == null) Berry else Grass, 17.sp)
         DropdownMenu(open, { open = false }) {
             (Place.entries + null).forEach { place ->

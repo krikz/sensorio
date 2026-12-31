@@ -24,7 +24,7 @@ import java.util.UUID
 class Radio(
     private val context: Context,
     private val work: Handler,
-    private val found: (address: String, name: String) -> Unit,
+    private val found: (address: String, name: String, battery: Int?, trouble: String?) -> Unit,
     private val changed: (address: String, alive: Boolean) -> Unit,
     private val heard: (address: String, bytes: ByteArray, atUs: Long) -> Unit,
 ) {
@@ -35,7 +35,11 @@ class Radio(
     private val scan = object : ScanCallback() {
         override fun onScanResult(type: Int, result: ScanResult) {
             val name = result.scanRecord?.deviceName ?: result.device.address.takeLast(5)
-            work.post { found(result.device.address, name) }
+            // заряд и беды датчик пишет прямо в объявлении: подключаться ради них не нужно
+            val told = result.scanRecord?.getManufacturerSpecificData(MAKER)?.takeIf { it.size >= 2 }
+            val state = told?.get(1)?.toInt() ?: 0
+            val trouble = if (state and NO_SENSOR != 0) "датчик движения не отвечает" else null
+            work.post { found(result.device.address, name, told?.get(0)?.toInt()?.takeIf { it in 1..100 }, trouble) }
         }
     }
 
@@ -127,5 +131,9 @@ class Radio(
         val POSE: UUID = UUID.fromString("5e4501a1-7c1e-4b5a-9a3d-0c6b7f5e2d10")
         val SWITCH: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         const val MTU = 247
+
+        // данные производителя, firmware/src/link.c: заряд, % и состояние
+        const val MAKER = 0xFFFF
+        const val NO_SENSOR = 128
     }
 }

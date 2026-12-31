@@ -164,8 +164,11 @@ class Trainer(private val context: Context) {
         record?.sample(atUs, place, gyro, accel)
     }
 
-    private fun found(address: String, name: String) {
+    private fun found(address: String, name: String, battery: Int?, trouble: String?) {
         if (screen.value.worn.none { it.address == address }) choose { it.copy(worn = it.worn + Worn(address, name)) }
+        screen.update { old ->
+            old.copy(worn = old.worn.map { if (it.address == address) it.copy(battery = battery, trouble = trouble) else it })
+        }
     }
 
     private fun changed(address: String, alive: Boolean) = screen.update { old ->
@@ -177,9 +180,9 @@ class Trainer(private val context: Context) {
         if (core == 0L || place == null) return
         val told = Core.packet(core, place.ordinal, bytes, atUs)
         record?.packet(atUs, place, bytes)
-        if (told < 0) return
-        val percent = ((told and 0xFFFF) - EMPTY_MV) * 100 / (FULL_MV - EMPTY_MV)
-        val battery = percent.coerceIn(0, 100) / 5 * 5
+        val millivolts = told and 0xFFFF
+        if (told < 0 || millivolts == 0) return // ноль — мерить нечем
+        val battery = ((millivolts - EMPTY_MV) * 100 / (FULL_MV - EMPTY_MV)).coerceIn(0, 100) / 5 * 5
         if (screen.value.worn.any { it.address == address && it.battery != battery }) {
             screen.update { old -> old.copy(worn = old.worn.map { if (it.address == address) it.copy(battery = battery) else it }) }
         }

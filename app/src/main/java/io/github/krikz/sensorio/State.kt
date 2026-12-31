@@ -23,13 +23,14 @@ enum class Pocket(val title: String, val place: Place?) {
 
 enum class Stage { Idle, Fitting, Going }
 
-/** Датчик, которого услышали: `place` пусто — ещё не сказали, куда он надет. */
+/** Датчик, которого услышали: `place` пусто — ещё не сказали, куда он надет; заряд пуст — мерить нечем. */
 data class Worn(
     val address: String,
     val name: String,
     val place: Place? = null,
     val battery: Int? = null,
     val alive: Boolean = false,
+    val trouble: String? = null,
 )
 
 data class TurnRow(val left: Boolean, val side: String, val seconds: Float, val knee: Int?)

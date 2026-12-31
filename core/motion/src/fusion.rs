@@ -3,48 +3,61 @@
 //! Гироскоп точен секунды, акселерометр — в среднем: в повороте он показывает не вниз, а вдоль ноги, и верить ему сразу
 //! нельзя — наклона не станет вовсе. VQF сглаживает его в земных осях, где левые и правые повороты гасят друг друга.
 
-use crate::math::{degrees, radians, Quat, Vec3};
+use crate::math::{degrees, Quat, Vec3};
 use crate::packet::Sample;
 
 /// За сколько секунд верить акселерометру. У VQF по умолчанию 3 с, но на длинной или неравной дуге кант врёт на 7°, а за
 /// 8 с — не больше 4 на любой; дольше — копится уход гироскопа. Числа — `sim/examples/trust.rs`.
 const TRUST_S: f32 = 8.0;
 const G: f32 = 9.80665;
-/// Ноль гироскопа известен, когда ошибка его оценки меньше, °/с.
-const KNOWN: f32 = 0.2;
 
-/// Ноль гироскопа, каким он пришёл с завода. По паспорту LSM6DS3 это до ±10 °/с, а VQF ищет не дальше ±2. Полежал датчик
-/// полторы секунды смирно — среднее и есть ноль.
+/// Ноль гироскопа. С завода он врёт до ±10 °/с (паспорт LSM6DS3), а VQF ищет не дальше ±2. Полежал датчик полторы секунды
+/// смирно — среднее и есть ноль. Записанный раньше ноль на морозе уползает: на столе — и только там, на теле так тихо не
+/// бывает — он меряется заново.
 #[derive(Clone, Copy, Debug, Default)]
 struct Zero {
     offset: Option<Vec3>,
-    gyro: Vec3,
-    accel: Vec3,
-    /// Самый дальний от первого отсчёт этого отрезка — и сам первый.
+    /// Нынешний смирный отрезок: его первый отсчёт, сумма, сколько в нём отсчётов и насколько далеко они уходили, °/с.
     first: Sample,
+    gyro: Vec3,
     count: u32,
+    spread: f32,
 }
 
 /// Смирно: гироскоп гуляет не больше стольких °/с, акселерометр — стольких g.
 const STILL_GYRO: f32 = 1.5;
 const STILL_ACCEL: f32 = 0.04;
 const STILL_S: f32 = 1.5;
+/// На столе: гуляет не больше стольких °/с столько секунд. Ноль ушёл больше чем на столько °/с — взять новый; а ушёл дальше
+/// десяти — это не ноль, а датчик едет на чём-то и поворачивает.
+const TABLE_GYRO: f32 = 0.5;
+const TABLE_S: f32 = 4.0;
+const STALE: f32 = 0.5;
+const ABSURD: f32 = 10.0;
 
 impl Zero {
-    fn next(&mut self, sample: Sample, rate_hz: f32) -> Option<Vec3> {
-        let still = self.count > 0
-            && degrees((sample.gyro - self.first.gyro).norm()) < STILL_GYRO
-            && (sample.accel - self.first.accel).norm() < STILL_ACCEL;
+    /// Ноль на этот отсчёт; `true` — он только что стал другим.
+    fn next(&mut self, sample: Sample, rate_hz: f32) -> (Vec3, bool) {
+        let apart = degrees((sample.gyro - self.first.gyro).norm());
+        let still = self.count > 0 && apart < STILL_GYRO && (sample.accel - self.first.accel).norm() < STILL_ACCEL;
         if !still {
             *self = Zero { offset: self.offset, first: sample, ..Zero::default() };
         }
         self.gyro = self.gyro + sample.gyro;
-        self.accel = self.accel + sample.accel;
         self.count += 1;
-        if self.offset.is_none() && self.count as f32 >= STILL_S * rate_hz {
-            self.offset = Some(self.gyro * (1.0 / self.count as f32));
+        self.spread = if still { self.spread.max(apart) } else { 0.0 };
+        let (seconds, mean) = (self.count as f32 / rate_hz, self.gyro * (1.0 / self.count as f32));
+        let fresh = match self.offset {
+            None => seconds >= STILL_S,
+            Some(offset) => {
+                let gone = degrees((mean - offset).norm());
+                seconds >= TABLE_S && self.spread < TABLE_GYRO && gone > STALE && gone < ABSURD
+            }
+        };
+        if fresh {
+            self.offset = Some(mean);
         }
-        self.offset
+        (self.offset.unwrap_or_default(), fresh)
     }
 }
 
@@ -78,10 +91,9 @@ impl Fusion {
     }
 
     pub fn next(&mut self, sample: Sample) -> Quat {
-        let known = self.zero.offset.is_some();
-        let offset = self.zero.next(sample, self.rate_hz).unwrap_or_default();
-        if !known && self.zero.offset.is_some() {
-            self.filter.reset_state(); // до сих пор он крутился с заводским нулём
+        let (offset, fresh) = self.zero.next(sample, self.rate_hz);
+        if fresh {
+            self.filter.reset_state(); // до сих пор он крутился с чужим нулём
         }
         let gyro = sample.gyro - offset;
         let accel = sample.accel * G;
@@ -90,15 +102,16 @@ impl Fusion {
         Quat::new(turn.0, turn.1, turn.2, turn.3)
     }
 
-    /// Ноль гироскопа измерен: датчик полежал или постоял спокойно.
+    /// Ноль гироскопа известен: измерен сейчас — датчик полежал смирно — или раньше.
     pub fn settled(&self) -> bool {
-        self.zero.offset.is_some() && self.filter.bias_estimate().1 < radians(KNOWN)
+        self.zero.offset.is_some()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::radians;
 
     #[test]
     fn a_factory_zero_of_ten_degrees_a_second_is_found_at_rest() {
@@ -122,5 +135,31 @@ mod tests {
             fusion.next(Sample { gyro: Vec3::new(swing, 0.0, 0.0), accel: Vec3::UP });
         }
         assert!(fusion.zero().is_none() && !fusion.settled());
+    }
+
+    /// Датчик лежит, ноль гироскопа такой, °/с, шумит на столько.
+    fn lie(fusion: &mut Fusion, zero: f32, noise: f32, seconds: u32) {
+        for step in 0..seconds * 104 {
+            let hiss = radians(noise) * libm::sinf(step as f32 * 2.3);
+            fusion.next(Sample { gyro: Vec3::new(radians(zero) + hiss, 0.0, hiss), accel: Vec3::UP });
+        }
+    }
+
+    #[test]
+    fn a_remembered_zero_is_believed_at_once_and_measured_again_on_the_table() {
+        let mut fusion = Fusion::new(104.0);
+        fusion.set_zero(Vec3::new(radians(3.0), 0.0, 0.0));
+        lie(&mut fusion, 0.0, 0.1, 1);
+        assert!(fusion.settled());
+        lie(&mut fusion, 0.0, 0.1, 5); // на морозе ноль ушёл на три градуса
+        assert!(degrees(fusion.zero().unwrap().norm()) < 0.1);
+    }
+
+    #[test]
+    fn a_slow_turn_of_the_body_is_not_a_zero() {
+        let mut fusion = Fusion::new(104.0);
+        fusion.set_zero(Vec3::default());
+        lie(&mut fusion, 3.0, 0.6, 20); // сидит в автобусе, автобус поворачивает
+        assert_eq!(fusion.zero(), Some(Vec3::default()));
     }
 }
