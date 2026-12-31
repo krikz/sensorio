@@ -2,6 +2,8 @@
 # К $asleep датчик уже спит: его толкают, а ещё через пять секунд датчик движения зависает.
 $asleep ?= "72"
 $rest ?= "17"
+# есть ли провод INT1
+$wired ?= true
 
 include $here/LSM6DS3.cs
 include $here/Nrf52Missing.cs
@@ -15,6 +17,7 @@ connector Connect sysbus.radio air
 sysbus.uart0 CreateFileBackend $out/sensor.log true
 sysbus.twi0.lsm Motion $out/motion.csv
 sysbus.twi0.lsm Haste 1.013
+sysbus.twi0.lsm Wired $wired
 # паспорт чипа: nRF52840 третьей ревизии, 256 страниц по 4 КБ, адрес C0:11:22:33:44:55
 sysbus WriteDoubleWord 0x10000010 0x1000
 sysbus WriteDoubleWord 0x10000014 256

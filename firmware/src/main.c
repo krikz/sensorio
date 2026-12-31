@@ -114,11 +114,12 @@ static int stream(void)
 static int rest(void)
 {
 	int64_t moved = k_uptime_get(), kept = moved;
+	uint8_t trouble = imu_wired() ? 0 : LINK_NO_WIRE;
 	bool often = true;
 	int rc = imu_watch();
 
 	LOG_INF("дремлю");
-	link_advertise(often, 0);
+	link_advertise(often, trouble);
 	while (rc == 0 && !link_listening()) {
 		link_wait(K_SECONDS(1));
 		power_alive();
@@ -128,9 +129,9 @@ static int rest(void)
 		}
 		if (often != (k_uptime_get() - moved < OFTEN_MS)) {
 			often = !often;
-			link_advertise(often, 0);
+			link_advertise(often, trouble);
 		}
-		if (!link_connected() && (power_state() & SENSORIO_CHARGING) == 0 &&
+		if (!link_connected() && imu_wired() && (power_state() & SENSORIO_CHARGING) == 0 &&
 		    k_uptime_get() - moved > CONFIG_SENSORIO_REST_S * MSEC_PER_SEC) {
 			power_off();
 		}
@@ -159,6 +160,9 @@ int main(void)
 
 		power_alive();
 		rc = imu_init();
+		if (rc == 0 && !imu_wired()) {
+			power_blink(3);
+		}
 		while (rc == 0) {
 			rc = link_listening() ? stream() : rest();
 		}

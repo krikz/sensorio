@@ -36,7 +36,7 @@ jobs:
       - name: Zephyr, компилятор и эмулятор
         if: steps.kit.outputs.cache-hit != 'true'
         run: |
-          mkdir -p ~/kit/manifest ~/kit/renode
+          mkdir -p ~/kit/manifest ~/kit/renode "$ZEPHYR_SDK_INSTALL_DIR/gnu"
           cp firmware/west.yml ~/kit/manifest/
           cd ~/kit
           west init -l manifest

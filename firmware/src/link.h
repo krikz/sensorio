@@ -8,7 +8,9 @@
 
 #include <zephyr/kernel.h>
 
-#define LINK_NO_SENSOR 0x80 /* состояние в объявлении: чип жив, а датчик движения не отвечает */
+/* Состояние в объявлении, кроме SENSORIO_…: */
+#define LINK_NO_WIRE 0x40   /* провод INT1 не дошёл: датчик работает, но сам не выключается */
+#define LINK_NO_SENSOR 0x80 /* чип жив, а датчик движения не отвечает */
 
 /* Поднять радио. Объявлять себя начнёт link_advertise(). */
 int link_init(void);

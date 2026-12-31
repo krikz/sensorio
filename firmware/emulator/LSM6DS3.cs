@@ -85,6 +85,9 @@ namespace Antmicro.Renode.Peripherals.Sensors
             knocked = true;
         }
 
+        // Дошёл ли провод INT1 до чипа.
+        public bool Wired { get; set; } = true;
+
         // Зависнуть: молчать, пока не снимут питание.
         public void Freeze()
         {
@@ -236,7 +239,8 @@ namespace Antmicro.Renode.Peripherals.Sensors
         {
             var full = (registers[Int1Ctrl] & 0x08) != 0 && Threshold > 0 && fifo.Count >= Threshold;
             var motionSeen = (registers[Md1] & 0x20) != 0 && woken;
-            INT1.Set(powered && !frozen && (full || motionSeen));
+            var idlesHigh = (registers[Ctrl3] & 0x20) != 0;
+            INT1.Set(Wired && powered && !frozen && (full || motionSeen) != idlesHigh);
         }
 
         private int Threshold => registers[FifoCtrl1] | (registers[FifoCtrl2] & 0x0F) << 8;

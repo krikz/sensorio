@@ -14,10 +14,20 @@ west build -b promicro_nrf52840/nrf52840/uf2 -d "$build/sensorio" "$here/.." -- 
     "-DEXTRA_CONF_FILE=$here/emulator.conf" "-DEXTRA_DTC_OVERLAY_FILE=$here/uart.overlay"
 west build -b nrf52840dk/nrf52840 -d "$build/phone" "$here/phone"
 
-rm -rf "$out"
-mkdir -p "$out"
-python3 "$here/make_motion.py" "$out/motion.csv" --seconds 47
-"${RENODE:-renode}" --disable-xwt --console \
-    -e "\$elf=@$build/sensorio/zephyr/zephyr.elf; \$phone=@$build/phone/zephyr/zephyr.elf; \$here=@$here; \$out=@$out; include @$here/run.resc" \
-    >"$out/console.log" 2>&1
-python3 "$here/check.py" "$out"
+# ride <каталог> <есть ли провод INT1> [ключи check.py]
+ride() {
+    local run="$out/$1"
+    rm -rf "$run"
+    mkdir -p "$run"
+    python3 "$here/make_motion.py" "$run/motion.csv" --seconds 47
+    "${RENODE:-renode}" --disable-xwt --console \
+        -e "\$elf=@$build/sensorio/zephyr/zephyr.elf; \$phone=@$build/phone/zephyr/zephyr.elf; \$here=@$here; \$out=@$run; \$wired=$2; include @$here/run.resc" \
+        >"$run/console.log" 2>&1
+    echo "== $1"
+    python3 "$here/check.py" "$run" "${@:3}"
+}
+
+failed=0
+ride wired true || failed=1
+ride no-wire false --no-wire || failed=1
+exit $failed

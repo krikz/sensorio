@@ -10,7 +10,8 @@
 		imu-power-gpios = <&gpio0 17 (GPIO_ACTIVE_HIGH | NRF_GPIO_DRIVE_H0H1)>;
 		imu-ground-gpios = <&gpio0 20 (GPIO_ACTIVE_HIGH | NRF_GPIO_DRIVE_H0H1)>;
 		imu-cs-gpios = <&gpio1 0 (GPIO_ACTIVE_HIGH | GPIO_PULL_UP)>;
-		imu-int-gpios = <&gpio0 2 GPIO_ACTIVE_HIGH>;
+		/* подтянут вниз: оторвался провод - вывод не болтается */
+		imu-int-gpios = <&gpio0 2 (GPIO_ACTIVE_HIGH | GPIO_PULL_DOWN)>;
 		/* включает стабилизатор VCC, на нём моторчик */
 		push-gpios = <&gpio0 13 GPIO_ACTIVE_HIGH>;
 		/* аккумулятор - вход VDDH, пятая часть его внутри чипа */

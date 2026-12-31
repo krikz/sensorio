@@ -3,6 +3,7 @@
  *
  * Отсчёты копит сам датчик, в своей очереди. Накопилось IMU_BATCH - он поднимает INT1, чип просыпается и забирает пачку
  * одним чтением. Время отсчётов - по часам чипа: фронт INT1 приходит с последним отсчётом пачки, его дрожание сглажено.
+ * Не дошёл провод INT1 - чип сам спрашивает очередь каждые полмиллисекунды: точности хватает, а батарея садится быстрее.
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -40,6 +41,7 @@ LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 
 #define CTRL3_C_NORMAL 0x44 /* BDU: слово не меняется посреди чтения; IF_INC: адрес растёт сам */
 #define CTRL3_C_RESET 0x01
+#define CTRL3_C_INT_LOW 0x20 /* INT1 в покое поднят, а не опущен */
 
 #define ODR_208 0x50
 #define ODR_26 0x20
@@ -51,7 +53,6 @@ LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 #define WORDS 6 /* слов в отсчёте: гироскоп, потом акселерометр */
 #define BATCH_WORDS (IMU_BATCH * WORDS)
 
-
 #define USER DT_PATH(zephyr_user)
 
 static const struct gpio_dt_spec power = GPIO_DT_SPEC_GET(USER, imu_power_gpios);
@@ -61,15 +62,15 @@ static const struct gpio_dt_spec ready = GPIO_DT_SPEC_GET(USER, imu_int_gpios);
 static struct i2c_dt_spec bus = {.bus = DEVICE_DT_GET(DT_NODELABEL(i2c0))};
 
 static struct gpio_callback ready_callback;
-static bool hooked;
+static bool hooked, wired;
 static K_SEM_DEFINE(ready_seen, 0, 1);
 static atomic_t edge_time; /* тики на фронте INT1; 0 - фронта с прошлого чтения не было */
 
 /* Часы отсчётов, в 1/256 тика: 32768 тиков в секунде. */
 #define PERIOD_NOMINAL (CONFIG_SYS_CLOCK_TICKS_PER_SEC * 256 / 208)
-#define RATE_BATCHES 12 /* по стольким пачкам меряется частота */
+#define RATE_BATCHES 11 /* по стольким пачкам меряется частота */
 static int64_t last_sample; /* последний отсчёт прошлой пачки; 0 - часы ещё не поставлены */
-static int64_t last_edge;   /* последний фронт INT1, в целых тиках */
+static int64_t last_edge;   /* когда набралась прошлая пачка, в целых тиках; 0 - этот миг не застали */
 static int32_t period = PERIOD_NOMINAL;
 
 static int put(uint8_t reg, uint8_t value)
@@ -106,24 +107,45 @@ static int reset(void)
 	return rc != 0 ? rc : put(CTRL3_C, CTRL3_C_NORMAL);
 }
 
+/* Модуль сидит прямо на выводах чипа: «земля» и питание ему - тоже выводы. Завис - снять питание и подать снова. */
+static int power_cycle(void)
+{
+	/* CS тоже вниз: через его подтяжку модуль подпитывался бы и не выключился. */
+	int rc = gpio_pin_configure_dt(&power, GPIO_OUTPUT_INACTIVE);
+
+	rc = rc != 0 ? rc : gpio_pin_configure_dt(&select, GPIO_OUTPUT_INACTIVE);
+	rc = rc != 0 ? rc : gpio_pin_configure_dt(&ground, GPIO_OUTPUT_INACTIVE);
+	rc = rc != 0 ? rc : gpio_pin_configure_dt(&ready, GPIO_INPUT);
+	k_msleep(100);
+	rc = rc != 0 ? rc : gpio_pin_configure_dt(&select, GPIO_INPUT); /* подтянут вверх: разговор по I2C */
+	rc = rc != 0 ? rc : gpio_pin_configure_dt(&power, GPIO_OUTPUT_ACTIVE);
+	k_msleep(35); /* датчик просыпается до 35 мс */
+	return rc;
+}
+
+/* Дошёл ли провод INT1: датчик по просьбе держит его то поднятым, то опущенным, а без провода он всегда опущен. */
+static bool find_wire(void)
+{
+	bool up, down;
+
+	(void)put(CTRL3_C, CTRL3_C_NORMAL | CTRL3_C_INT_LOW);
+	k_msleep(1);
+	up = gpio_pin_get_dt(&ready) == 1;
+	(void)put(CTRL3_C, CTRL3_C_NORMAL);
+	k_msleep(1);
+	down = gpio_pin_get_dt(&ready) == 0;
+	return up && down;
+}
+
 int imu_init(void)
 {
 	static const uint8_t addresses[] = {0x6B, 0x6A};
 	uint8_t who = 0;
-	int rc;
+	int rc = power_cycle();
 
-	/* Модуль сидит прямо на выводах чипа: «земля» и питание ему - тоже выводы. Завис - снять питание и подать снова. */
-	rc = gpio_pin_configure_dt(&power, GPIO_OUTPUT_INACTIVE);
-	k_msleep(10);
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&ground, GPIO_OUTPUT_INACTIVE);
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&select, GPIO_INPUT); /* подтяжка вверх: разговор по I2C */
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&ready, GPIO_INPUT);
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&power, GPIO_OUTPUT_ACTIVE);
 	if (rc != 0) {
 		return rc;
 	}
-	k_msleep(35); /* датчик просыпается до 35 мс */
-
 	for (size_t attempt = 0; attempt < ARRAY_SIZE(addresses); attempt++) {
 		bus.addr = addresses[attempt];
 		rc = i2c_reg_read_byte_dt(&bus, WHO_AM_I, &who);
@@ -136,44 +158,56 @@ int imu_init(void)
 		LOG_ERR("датчик не отвечает, WHO_AM_I=0x%02x", who);
 		return rc;
 	}
-	LOG_INF("датчик 0x%02x по адресу 0x%02x", who, bus.addr);
-
 	if (!hooked) {
 		gpio_init_callback(&ready_callback, on_ready, BIT(ready.pin));
 		rc = gpio_add_callback(ready.port, &ready_callback);
 		hooked = rc == 0;
 	}
-	return rc != 0 ? rc : reset();
+	rc = rc != 0 ? rc : reset();
+	wired = rc == 0 && find_wire();
+	LOG_INF("датчик 0x%02x по адресу 0x%02x, провод INT1 %s", who, bus.addr, wired ? "на месте" : "не дошёл");
+	return rc;
 }
 
-/* Настоящий шаг датчика - по фронтам первых пачек: по одному фронту он виден с ошибкой в процент, по двенадцати - в сотую. */
+bool imu_wired(void)
+{
+	return wired;
+}
+
+/* Настоящий шаг датчика - между двумя застигнутыми фронтами: по одному шагу он виден с ошибкой в процент, по 88 - в сотую. */
 static int measure_rate(void)
 {
 	struct imu_batch batch;
 	int64_t first = 0;
-	int rc = 0;
+	int since = -1; /* пачек после той, с которой меряем */
 
-	for (int seen = 0, missed = 0; seen <= RATE_BATCHES && missed < RATE_BATCHES;) {
-		rc = imu_read(&batch, K_MSEC(100));
+	for (int attempt = 0; attempt < 3 * RATE_BATCHES; attempt++) {
+		int rc = imu_read(&batch, K_MSEC(100));
+
 		if (rc == -EAGAIN) {
-			missed++;
+			since = last_sample != 0 ? since : -1; /* очередь переполнилась - счёт сначала */
 			continue;
 		}
 		if (rc != 0) {
 			return rc;
 		}
-		if (seen == 1) {
-			first = last_edge; /* первая пачка могла начаться до того, как датчик разогнался */
-		} else if (seen == RATE_BATCHES) {
-			period = (int32_t)((last_edge - first) * 256 / ((RATE_BATCHES - 1) * IMU_BATCH));
-			last_sample = last_edge * 256;
-			if (period < PERIOD_NOMINAL * 9 / 10 || period > PERIOD_NOMINAL * 11 / 10) {
-				period = PERIOD_NOMINAL;
-			}
+		since += since >= 0 ? 1 : 0;
+		if (attempt == 0 || last_edge == 0) {
+			continue; /* первая пачка могла начаться до того, как датчик разогнался */
 		}
-		seen++;
+		if (since < 0) {
+			first = last_edge;
+			since = 0;
+		} else if (since >= RATE_BATCHES) {
+			period = (int32_t)((last_edge - first) * 256 / (since * IMU_BATCH));
+			last_sample = last_edge * 256;
+			break;
+		}
 	}
-	return rc;
+	if (period < PERIOD_NOMINAL * 9 / 10 || period > PERIOD_NOMINAL * 11 / 10) {
+		period = PERIOD_NOMINAL;
+	}
+	return 0;
 }
 
 float imu_rate(void)
@@ -198,7 +232,7 @@ int imu_stream(void)
 	period = PERIOD_NOMINAL;
 	k_sem_reset(&ready_seen);
 	atomic_set(&edge_time, 0);
-	rc = rc != 0 ? rc : gpio_pin_interrupt_configure_dt(&ready, GPIO_INT_EDGE_TO_ACTIVE);
+	rc = rc != 0 ? rc : gpio_pin_interrupt_configure_dt(&ready, wired ? GPIO_INT_EDGE_TO_ACTIVE : GPIO_INT_DISABLE);
 	rc = rc != 0 ? rc : put_all(setup, ARRAY_SIZE(setup));
 	return rc != 0 ? rc : measure_rate();
 }
@@ -214,7 +248,7 @@ static int restart_queue(void)
 }
 
 /*
- * Часы отсчётов. edge - фронт INT1, если он пришёл как раз с последним отсчётом пачки, иначе 0: тогда верим счёту.
+ * Часы отсчётов. edge - когда снят последний отсчёт пачки; 0 - этот миг не застали, тогда верим счёту.
  * Восьмая доля ошибки идёт во время, ещё меньше - в шаг: фронт дрожит на десятки микросекунд, а шаг меняется медленно.
  */
 static void tell_time(struct imu_batch *batch, uint32_t edge)
@@ -222,10 +256,10 @@ static void tell_time(struct imu_batch *batch, uint32_t edge)
 	int64_t expected = last_sample + (int64_t)IMU_BATCH * period;
 	int64_t now = (int64_t)k_uptime_ticks();
 
-	last_edge = edge != 0 ? now - (int64_t)((uint32_t)now - edge) : now;
+	last_edge = edge != 0 ? now - (int64_t)((uint32_t)now - edge) : 0;
 	if (last_sample == 0) {
-		expected = last_edge * 256;
-	} else if (edge != 0) {
+		expected = (last_edge != 0 ? last_edge : now) * 256;
+	} else if (last_edge != 0) {
 		int64_t error = last_edge * 256 - expected;
 
 		if (llabs(error) > 2 * period) {
@@ -242,16 +276,13 @@ static void tell_time(struct imu_batch *batch, uint32_t edge)
 	}
 }
 
-int imu_read(struct imu_batch *batch, k_timeout_t wait)
+/* Сколько слов в очереди. Отрицательное - errno; -EAGAIN - очередь пришлось начать заново. */
+static int queued(void)
 {
-	uint8_t status[4];
-	uint32_t edge;
-	int level, pattern, rc;
+	uint8_t status[4], rest[WORDS * 2];
+	int rc = i2c_burst_read_dt(&bus, FIFO_STATUS1, status, sizeof(status));
+	int pattern;
 
-	if (gpio_pin_get_dt(&ready) != 1) {
-		(void)k_sem_take(&ready_seen, wait); /* не дождались - всё равно спросим очередь: фронт мог пропасть */
-	}
-	rc = i2c_burst_read_dt(&bus, FIFO_STATUS1, status, sizeof(status));
 	if (rc != 0) {
 		return rc;
 	}
@@ -259,20 +290,53 @@ int imu_read(struct imu_batch *batch, k_timeout_t wait)
 		rc = restart_queue();
 		return rc != 0 ? rc : -EAGAIN;
 	}
-	level = status[0] | (status[1] & 0x07) << 8;
 	pattern = status[2] | (status[3] & 0x03) << 8;
 	if (pattern % WORDS != 0) {
 		/* Очередь начинается с середины отсчёта: дочитать его и выбросить. */
-		uint8_t rest[WORDS * 2];
-
 		rc = i2c_burst_read_dt(&bus, FIFO_DATA_OUT, rest, (WORDS - pattern % WORDS) * 2);
 		return rc != 0 ? rc : -EAGAIN;
 	}
-	if (level < BATCH_WORDS) {
-		return -EAGAIN;
+	return status[0] | (status[1] & 0x07) << 8;
+}
+
+/* Дождаться пачки; сколько слов в очереди и в edge - когда она набралась (0 - не застали). */
+static int wait_batch(uint32_t *edge, k_timeout_t wait)
+{
+	k_timepoint_t deadline = sys_timepoint_calc(wait);
+	uint32_t now = 0;
+	int level;
+
+	if (wired) {
+		if (gpio_pin_get_dt(&ready) != 1) {
+			(void)k_sem_take(&ready_seen, wait); /* не дождались - всё равно спросим очередь: фронт мог пропасть */
+		}
+		level = queued();
+		if (level >= BATCH_WORDS) {
+			*edge = (uint32_t)atomic_set(&edge_time, 0);
+			k_sem_reset(&ready_seen);
+		}
+		return level;
 	}
-	edge = (uint32_t)atomic_set(&edge_time, 0);
-	k_sem_reset(&ready_seen);
+	for (;;) {
+		level = queued();
+		if (level < 0 || level >= BATCH_WORDS || sys_timepoint_expired(deadline)) {
+			*edge = now; /* полмиллисекунды назад пачки ещё не было */
+			return level;
+		}
+		k_sleep(K_USEC(500));
+		now = (uint32_t)k_uptime_ticks();
+	}
+}
+
+int imu_read(struct imu_batch *batch, k_timeout_t wait)
+{
+	uint32_t edge = 0;
+	int level = wait_batch(&edge, wait);
+	int rc;
+
+	if (level < BATCH_WORDS) {
+		return level < 0 ? level : -EAGAIN;
+	}
 	rc = i2c_burst_read_dt(&bus, FIFO_DATA_OUT, (uint8_t *)batch->raw, sizeof(batch->raw));
 	if (rc != 0) {
 		return rc;

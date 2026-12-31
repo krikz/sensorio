@@ -7,6 +7,7 @@
  *   R <время телефона> <hex>     сырые отсчёты
  *   T <мс>                       попросил толкнуть
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -33,6 +34,19 @@ static struct bt_gatt_exchange_params mtu;
 static K_SEM_DEFINE(found_all, 0, 1);
 static K_SEM_DEFINE(gone, 0, 1);
 
+/* Печатают две нити: строка должна лечь целиком. */
+static void say(const char *format, ...)
+{
+	static K_MUTEX_DEFINE(pen);
+	va_list values;
+
+	va_start(values, format);
+	k_mutex_lock(&pen, K_FOREVER);
+	vprintk(format, values);
+	k_mutex_unlock(&pen);
+	va_end(values);
+}
+
 static void print_packet(char kind, const uint8_t *data, uint16_t length)
 {
 	static char line[2 * 251 + 1];
@@ -40,7 +54,7 @@ static void print_packet(char kind, const uint8_t *data, uint16_t length)
 	for (uint16_t index = 0; index < length; index++) {
 		snprintf(&line[index * 2], 3, "%02x", data[index]);
 	}
-	printk("%c %u %s\n", kind, (uint32_t)k_uptime_ticks(), line);
+	say("%c %u %s\n", kind, (uint32_t)k_uptime_ticks(), line);
 }
 
 static uint8_t heard(struct bt_conn *conn, struct bt_gatt_subscribe_params *params, const void *data, uint16_t length)
@@ -73,7 +87,7 @@ static uint8_t discovered(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 
 static void mtu_set(struct bt_conn *conn, uint8_t error, struct bt_gatt_exchange_params *params)
 {
-	printk("U %u\n", bt_gatt_get_mtu(conn));
+	say("U %u\n", bt_gatt_get_mtu(conn));
 	discovery.func = discovered;
 	discovery.start_handle = BT_ATT_FIRST_ATTRIBUTE_HANDLE;
 	discovery.end_handle = BT_ATT_LAST_ATTRIBUTE_HANDLE;
@@ -106,7 +120,7 @@ static void seen(const bt_addr_le_t *address, int8_t strength, uint8_t type, str
 	if (sensor_seen[0] == 0) {
 		return;
 	}
-	printk("A %u %u\n", sensor_seen[1], sensor_seen[2]);
+	say("A %u %u\n", sensor_seen[1], sensor_seen[2]);
 	(void)bt_le_scan_stop();
 	(void)bt_conn_le_create(address, BT_CONN_LE_CREATE_CONN, BT_LE_CONN_PARAM(24, 32, 0, 400), &sensor);
 }
@@ -119,20 +133,20 @@ static void look(void)
 static void connected(struct bt_conn *conn, uint8_t error)
 {
 	if (error != 0) {
-		printk("E %u\n", error);
+		say("E %u\n", error);
 		bt_conn_unref(sensor);
 		sensor = NULL;
 		look();
 		return;
 	}
-	printk("C\n");
+	say("C\n");
 	mtu.func = mtu_set;
 	(void)bt_gatt_exchange_mtu(conn, &mtu);
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
-	printk("D %u\n", reason);
+	say("D %u\n", reason);
 	bt_conn_unref(sensor);
 	sensor = NULL;
 	k_sem_give(&gone);
@@ -156,7 +170,7 @@ static void push(uint16_t milliseconds)
 	uint8_t command[2];
 
 	sys_put_le16(milliseconds, command);
-	printk("T %u\n", milliseconds);
+	say("T %u\n", milliseconds);
 	(void)bt_gatt_write_without_response(sensor, push_handle, command, sizeof(command), false);
 }
 

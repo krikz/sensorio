@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Что услышал «телефон» в эмуляторе - против того, как датчик двигали на самом деле.
 
-    python check.py <каталог прогона>      # phone.log, sensor.log, renode.log, motion.csv
+    python check.py <каталог прогона> [--no-wire]      # phone.log, sensor.log, renode.log, motion.csv
 
 Телефон приходит трижды: пока датчик двигают; сразу после отключения; после глубокого сна, и тогда датчик движения ещё и
-зависает. Вердикт - строка на проверку, код 0 - всё сошлось.
+зависает. --no-wire - провода INT1 не было: то же самое, только спать датчику нельзя, разбудить его некому.
+Вердикт - строка на проверку, код 0 - всё сошлось.
 """
 
 from __future__ import annotations
@@ -20,11 +21,12 @@ from typing import Dict, List, NamedTuple, Sequence, Tuple
 TICKS = 32768
 STEP = 328       # между положениями в пакете, 1/32768 с
 SIZE = 42
-CLIPPED, SETTLING = 0x04, 0x08
+CLIPPED, SETTLING, NO_WIRE = 0x04, 0x08, 0x40
 GYRO_UNIT = 0.07 * math.pi / 180
 ACCEL_UNIT = 0.000488 * 9.80665
 REST_S = 20      # emulator.conf: через столько после последнего движения датчик выключается
 VISITS = 3
+STACK_SPARE = 25 # % стека, которые должны остаться нетронутыми
 
 verdicts: List[Tuple[bool, str]] = []
 
@@ -165,8 +167,29 @@ def split_by_silence(packets: Sequence[Packet]) -> List[List[Packet]]:
     return pieces
 
 
+def check_sleep(sensor: str, renode: str, still: float, wired: bool) -> None:
+    """Уснул вовремя и проснулся от толчка; без провода - не засыпал."""
+    off = [float(at) for at in re.findall(r"чип выключен на ([\d.]+) с", renode)]
+    woken = [float(at) for at in re.findall(r"чип разбужен на ([\d.]+) с", renode)]
+    if not wired:
+        check(not off and sensor.count("я - Sensorio") == 1, "без провода INT1 не выключался: разбудить его некому")
+        return
+    check(len(off) == 1 and 0 <= off[0] - still - REST_S < 3, f"уснул на {off} с: движение кончилось на {still:.1f} с, ждать {REST_S} с")
+    check(len(woken) == 1 and sensor.count("я - Sensorio") == 2, f"проснулся от толчка на {woken} с и загрузился заново")
+
+
+def check_stacks(sensor: str) -> None:
+    """У каждой нити осталось место: переполненный стек на живом датчике - перезапуск посреди склона."""
+    spare: Dict[str, int] = {}
+    for name, unused, size in re.findall(r"^\s*(\S.*?)\s*: STACK: unused\s+(\d+) usage\s+\d+ /\s+(\d+)", sensor, re.MULTILINE):
+        left = 100 * int(unused) // int(size)
+        spare[name] = min(left, spare.get(name, 100))
+    tight = {name: left for name, left in spare.items() if left < STACK_SPARE}
+    check(len(spare) > 3 and not tight, "стек: свободно " + ", ".join(f"{name} {left} %" for name, left in spare.items()))
+
+
 def main() -> int:
-    folder = Path(sys.argv[1])
+    folder, wired = Path(sys.argv[1]), "--no-wire" not in sys.argv[2:]
     phone = (folder / "phone.log").read_text(encoding="utf-8", errors="replace").splitlines()
     sensor = (folder / "sensor.log").read_text(encoding="utf-8", errors="replace")
     renode = (folder / "renode.log").read_text(encoding="utf-8", errors="replace")
@@ -176,6 +199,8 @@ def main() -> int:
 
     seen = visits(phone)
     check(len(seen) == VISITS, f"телефон подключился {len(seen)} раза (надо {VISITS})")
+    told = {int(line.split()[2]) for line in phone if line.startswith("A ")}
+    check(told == {0 if wired else NO_WIRE}, f"состояние в объявлении {told}: провод INT1 {'на месте' if wired else 'не дошёл'}")
     for number, visit in enumerate(seen[:VISITS]):
         who = f"подключение {number + 1}"
         packets = [packet(heard, body) for heard, body in visit["M"] if len(body) == SIZE]
@@ -204,11 +229,8 @@ def main() -> int:
     pushes = [round(down[1] - up_[1], 2) for up_, down in zip(moved, moved[1:]) if (up_[0], down[0]) == ("поднялся", "опустился")]
     check(pushes == [0.3, 1.0] * VISITS, f"моторчик толкал {pushes} с (просили 0,3 и 5 - дольше секунды нельзя)")
 
-    still = (len(motion) / 208 - 1) / haste  # последнюю секунду записи датчик уже стоит
-    off = [float(at) for at in re.findall(r"чип выключен на ([\d.]+) с", renode)]
-    check(len(off) == 1 and 0 <= off[0] - still - REST_S < 3, f"уснул на {off} с: движение кончилось на {still:.1f} с, ждать {REST_S} с")
-    woken = [float(at) for at in re.findall(r"чип разбужен на ([\d.]+) с", renode)]
-    check(len(woken) == 1 and sensor.count("я - Sensorio") == 2, f"проснулся от толчка на {woken} с и загрузился заново")
+    check_sleep(sensor, renode, (len(motion) / 208 - 1) / haste, wired)  # последнюю секунду записи датчик уже стоит
+    check_stacks(sensor)
     check("Reseting machine" not in renode, "сторожевой таймер ни разу не понадобился")
 
     for ok, words in verdicts:
