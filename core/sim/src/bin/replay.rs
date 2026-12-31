@@ -71,10 +71,10 @@ fn main() {
                     "носки"
                 };
                 println!(
-                    "{second:.2}\tповорот\t{side}\tглубже всего в {apex:.2}: наклон {:.0}, колено {}, таз {}, спина {}, рука {}",
+                    "{second:.2}\tповорот\t{side}\tглубже всего в {apex:.2}: наклон {:.0}, колено {}, пояс {}, спина {}, рука {}",
                     turn.most,
                     mark(Mark::Knee),
-                    mark(Mark::Hip),
+                    mark(Mark::Waist),
                     mark(Mark::Back),
                     mark(Mark::Arm)
                 );

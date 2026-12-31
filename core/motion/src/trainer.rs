@@ -183,6 +183,8 @@ const RISEN: f32 = 10.0;
 /// На прямой голени наклонены не больше чем на столько градусов от привычного; каждый раз верим новому на такую долю.
 const NEARLY_FLAT: f32 = 25.0;
 const NEUTRAL_SHARE: f32 = 0.3;
+/// На столько секунд сглажены поворот и кант, когда ищем прямую.
+const SLOW_S: f32 = 0.5;
 /// Числа поворота сглажены на столько секунд: снег трясёт ногу.
 const EASE_S: f32 = 0.1;
 /// Столько без поворотов — спуск кончился, мкс; поворотов меньше — и спуска не было.
@@ -222,9 +224,10 @@ pub struct Trainer {
     /// Приседает с одним телефоном в кармане: с какого времени он стоит спокойно и видели ли уже стойку.
     calm_us: Option<i64>,
     levelled: bool,
-    /// Как стоят голени на прямой, ° — и куда тело поворачивало только что.
+    /// Как стоят голени на прямой, ° — и куда тело поворачивало только что; кант и поворот, сглаженные.
     neutral: f32,
     went_left: bool,
+    slow: [Smooth; 2],
 }
 
 impl Trainer {
@@ -255,6 +258,7 @@ impl Trainer {
             levelled: false,
             neutral: 0.0,
             went_left: false,
+            slow: [Smooth::default(); 2],
         }
     }
 
@@ -542,11 +546,15 @@ impl Trainer {
     /// это когда тело перестаёт поворачивать в одну сторону и вот-вот начнёт в другую.
     fn edge(&mut self) -> Option<f32> {
         let swing = self.swing()?;
-        let yaw = self.pose.yaw.unwrap_or_default();
-        if (yaw > 0.0) != self.went_left && (swing - self.neutral).abs() < NEARLY_FLAT {
-            self.neutral += NEUTRAL_SHARE * (swing - self.neutral);
+        // тело качается и внутри дуги, поэтому поворот сглажен — и кант вместе с ним: отстают они одинаково
+        let [slow_swing, slow_yaw] = &mut self.slow;
+        let dt = STEP_US as f32 / 1e6;
+        let flat = slow_swing.next(swing, dt, SLOW_S);
+        let left = slow_yaw.next(self.pose.yaw.unwrap_or_default(), dt, SLOW_S) > 0.0;
+        if left != self.went_left && (flat - self.neutral).abs() < NEARLY_FLAT {
+            self.neutral += NEUTRAL_SHARE * (flat - self.neutral);
         }
-        self.went_left = yaw > 0.0;
+        self.went_left = left;
         Some(swing - self.neutral)
     }
 

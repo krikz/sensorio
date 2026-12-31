@@ -35,7 +35,7 @@ fn number(value: Option<f32>) -> String {
 fn marks_json(marks: &Marks) -> String {
     let named = [
         ("knee", Mark::Knee),
-        ("hip", Mark::Hip),
+        ("waist", Mark::Waist),
         ("back", Mark::Back),
         ("arm", Mark::Arm),
         ("shin", Mark::Shin),

@@ -34,8 +34,8 @@ pub enum Mark {
     Knee,
     /// Насколько одно колено согнуто больше другого.
     KneeGap,
-    /// Сгиб в тазу.
-    Hip,
+    /// Сложился в поясе: таз согнут сильнее, чем колени.
+    Waist,
     /// Наклон спины вперёд.
     Back,
     /// Голени вперёд: давит ли человек в язык ботинка.
@@ -56,7 +56,7 @@ pub const MARKS: usize = 9;
 pub type Marks = [Option<f32>; MARKS];
 
 const ALL: [Mark; MARKS] =
-    [Mark::Knee, Mark::KneeGap, Mark::Hip, Mark::Back, Mark::Shin, Mark::ShinGap, Mark::Arm, Mark::Thigh, Mark::Arc];
+    [Mark::Knee, Mark::KneeGap, Mark::Waist, Mark::Back, Mark::Shin, Mark::ShinGap, Mark::Arm, Mark::Thigh, Mark::Arc];
 
 /// Все числа позы. `front` — какая нога впереди на доске.
 pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
@@ -65,7 +65,7 @@ pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
     ALL.map(|mark| match mark {
         Mark::Knee => both(&|side| pose.knee(side)),
         Mark::KneeGap => gap(&|side| pose.knee(side)),
-        Mark::Hip => both(&|side| pose.hip(side)),
+        Mark::Waist => pose.waist(),
         Mark::Back => pose.back(),
         Mark::Shin => both(&|side| Some(pose.shank(side)?.forward)),
         Mark::ShinGap => gap(&|side| Some(pose.shank(side)?.right)),
@@ -110,12 +110,12 @@ const fn rule(name: &'static str, when: When, mark: Mark, need: Need, ask: &'sta
     Rule { name, when, mark, need, ask, praise }
 }
 
-/// Правила по порядку важности. Пороги — отправная точка по разбору роликов со склона и учебникам, а не измеренная норма: их
-/// подправит первая же запись с настоящих датчиков.
+/// Правила по порядку важности. Пороги — по разбору роликов со склона, учебникам и углам двух настоящих спусков
+/// (`sim/tests/slalom.rs`): профи и опытного любителя тренер не одёргивает. Свои записи их ещё подправят.
 pub const BOARD: &[Rule] = &[
-    rule("колени на пятках", When::Heel, Mark::Knee, Need::AtLeast(40.0), "Ниже. Сядь на стул.", "Вот так, сидишь."),
+    rule("колени на пятках", When::Heel, Mark::Knee, Need::AtLeast(35.0), "Ниже. Сядь на стул.", "Вот так, сидишь."),
     rule("задняя рука", When::Turn, Mark::Arm, Need::AtMost(55.0), "Рука. К бедру.", "Рука на месте."),
-    rule("таз на носках", When::Toe, Mark::Hip, Need::AtMost(35.0), "Таз вперёд.", "Хорошо, таз над доской."),
+    rule("таз на носках", When::Toe, Mark::Waist, Need::AtMost(45.0), "Таз вперёд.", "Хорошо, таз над доской."),
     rule("колени на носках", When::Toe, Mark::Knee, Need::AtLeast(35.0), "Мягче колени.", "Колени работают."),
     rule("дуга на пятках", When::Heel, Mark::Arc, Need::AtLeast(60.0), "На пятках держи дольше.", "Дуги ровные."),
     rule("дуга на носках", When::Toe, Mark::Arc, Need::AtLeast(60.0), "На носках держи дольше.", "Дуги ровные."),
