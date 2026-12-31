@@ -178,6 +178,11 @@ mod c {
         only((), |device| device.feed(raw, ticks));
     }
 
+    #[no_mangle]
+    pub extern "C" fn sensorio_percent(battery_mv: u16) -> u8 {
+        sensorio_motion::battery::percent(battery_mv).unwrap_or(u8::MAX)
+    }
+
     /// # Safety
     /// `out` — место под 42 байта.
     #[no_mangle]

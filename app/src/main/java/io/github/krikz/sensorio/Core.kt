@@ -11,7 +11,7 @@ internal object Core {
 
     @JvmStatic external fun free(core: Long)
 
-    /** Пакет датчика: батарея, мВ, а выше шестнадцатого бита — состояние; не разобрался — -1. */
+    /** Пакет датчика: заряд, % (255 — мерить нечем), а выше восьмого бита — состояние; не разобрался — -1. */
     @JvmStatic external fun packet(core: Long, place: Int, bytes: ByteArray, arrivedUs: Long): Int
 
     /** Отсчёт самого телефона: гироскоп, рад/с, и акселерометр, м/с². */

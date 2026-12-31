@@ -4,6 +4,7 @@
 //! углы и решает, что сказать в наушник. Без `std` и без кучи.
 #![no_std]
 
+pub mod battery;
 pub mod body;
 pub mod clock;
 pub mod coach;

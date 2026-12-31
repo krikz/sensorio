@@ -192,8 +192,9 @@ class Trainer(private val context: Context) {
 
     private fun keepMounts() {
         val all = Core.mounts(core) ?: return
-        val rows = screen.value.sensors.map { (place, one) ->
-            fitted(place, one) + "=" + all.drop(place.ordinal * MOUNT).take(MOUNT).joinToString(" ")
+        val rows = screen.value.sensors.mapNotNull { (place, one) ->
+            val row = all.drop(place.ordinal * MOUNT).take(MOUNT)
+            if (row.any { it.isNaN() }) null else fitted(place, one) + "=" + row.joinToString(" ")
         }
         saved.edit().putStringSet("fitted", rows.toSet()).apply()
     }
@@ -214,7 +215,7 @@ class Trainer(private val context: Context) {
 
     private fun found(address: String, name: String, battery: Int?, trouble: String?) {
         if (screen.value.worn.none { it.address == address }) choose { it.copy(worn = it.worn + Worn(address, name)) }
-        about(address) { it.copy(battery = battery, trouble = trouble) }
+        about(address) { it.copy(battery = battery?.let(::tidy), trouble = trouble) }
     }
 
     private fun silent(address: String) = about(address) { it.copy(alive = false) }
@@ -230,12 +231,13 @@ class Trainer(private val context: Context) {
         val told = Core.packet(core, place.ordinal, bytes, atUs)
         record?.packet(atUs, place, bytes)
         if (told < 0) return
-        val millivolts = told and 0xFFFF // ноль — мерить нечем
-        val percent = ((millivolts - EMPTY_MV) * 100 / (FULL_MV - EMPTY_MV)).coerceIn(0, 100) / 5 * 5
-        val battery = if (millivolts == 0) one.battery else percent
+        val battery = (told and 0xFF).takeIf { it <= 100 }?.let(::tidy) ?: one.battery
         if (!one.alive) screen.update { it.copy(trouble = null) }
         if (!one.alive || one.battery != battery) about(address) { it.copy(alive = true, battery = battery) }
     }
+
+    /** До пяти процентов: напряжение дрожит, и число на экране дрожало бы с ним. */
+    private fun tidy(percent: Int) = percent / 5 * 5
 
     // ------------------------------------------------------------------ ядро
 
@@ -321,7 +323,8 @@ class Trainer(private val context: Context) {
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
             "fitted" -> {
-                screen.update { it.copy(trouble = null) }
+                val without = told.getString("without")
+                screen.update { it.copy(trouble = if (without.isEmpty()) null else "Не примерены: $without.") }
                 if (example == null) {
                     keepMounts()
                     work.post { if (thenGo && core != 0L) ride() else stop() }
@@ -340,7 +343,5 @@ class Trainer(private val context: Context) {
         /** Чисел в посадке одного датчика. */
         const val MOUNT = 9
         const val STEP_MS = 100L
-        const val EMPTY_MV = 3400
-        const val FULL_MV = 4150
     }
 }

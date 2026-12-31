@@ -5,6 +5,7 @@
 use jni::objects::{JByteArray, JClass, JFloatArray};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jstring};
 use jni::JNIEnv;
+use sensorio_motion::battery;
 use sensorio_motion::body::{Place, Side};
 use sensorio_motion::coach::Sport;
 
@@ -44,7 +45,7 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_free(_: JNIEnv, _: JClass,
     }
 }
 
-/// Пакет датчика: батарея в милливольтах и состояние старшими битами; не разобрался — -1.
+/// Пакет датчика: заряд, % (255 — мерить нечем), и состояние старшими битами; не разобрался — -1.
 #[no_mangle]
 extern "system" fn Java_io_github_krikz_sensorio_Core_packet(
     env: JNIEnv,
@@ -57,7 +58,7 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_packet(
     let heard = || {
         let bytes = env.convert_byte_array(&bytes).ok()?;
         let pose = core(handle)?.packet(place(number)?, &bytes, arrived_us)?;
-        Some(jint::from(pose.battery_mv) | jint::from(pose.state) << 16)
+        Some(jint::from(battery::percent(pose.battery_mv).unwrap_or(u8::MAX)) | jint::from(pose.state) << 8)
     };
     heard().unwrap_or(-1)
 }
