@@ -31,18 +31,21 @@ pub enum Now {
     Done(Turn),
 }
 
-/// По чему видно поворот: порог, с которого он начат, и порог, ниже которого кончен; сколько сглаживать.
+/// По чему видно поворот: порог, с которого он начат, и порог, ниже которого кончен; сколько сглаживать и сколько всего
+/// должно набраться за поворот (число на секунды): меньше — человек просто качнулся.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sight {
     pub enter: f32,
     pub leave: f32,
     pub smooth_s: f32,
+    pub whole: f32,
 }
 
 /// По наклону голеней, °: доска или лыжа стоит на канте.
-pub const BY_EDGE: Sight = Sight { enter: 15.0, leave: 7.0, smooth_s: 0.12 };
-/// По тому, как поворачивает всё тело, °/с: датчик один, например телефон в кармане.
-pub const BY_YAW: Sight = Sight { enter: 20.0, leave: 9.0, smooth_s: 0.35 };
+pub const BY_EDGE: Sight = Sight { enter: 15.0, leave: 7.0, smooth_s: 0.12, whole: 0.0 };
+/// По тому, как поворачивает всё тело, °/с: датчик один, например телефон в кармане. Пологая дуга на тихом ходу — это
+/// градусов пятнадцать в секунду, а плечи качаются и быстрее, но далеко не уходят: поворот — от двадцати градусов.
+pub const BY_YAW: Sight = Sight { enter: 14.0, leave: 6.0, smooth_s: 0.35, whole: 20.0 };
 /// Короче — не поворот, а рывок, с.
 const SHORTEST_S: f32 = 0.45;
 
@@ -51,19 +54,28 @@ const SHORTEST_S: f32 = 0.45;
 pub struct Turns {
     sight: Sight,
     smooth: Smooth,
+    /// Когда число поднялось над нижним порогом: отсюда и длится поворот, если он состоится.
+    rise: Option<(Side, i64)>,
+    /// Сколько набралось с тех пор.
+    whole: f32,
     going: Option<Turn>,
 }
 
 impl Turns {
     pub fn new(sight: Sight) -> Self {
-        Turns { sight, smooth: Smooth::default(), going: None }
+        Turns { sight, smooth: Smooth::default(), rise: None, whole: 0.0, going: None }
     }
 
     pub fn next(&mut self, at_us: i64, swing: f32, dt: f32) -> Now {
         let swing = self.smooth.next(swing, dt, self.sight.smooth_s);
         let (side, size) = if swing > 0.0 { (Side::Left, swing) } else { (Side::Right, -swing) };
         let entered = size > self.sight.enter;
-        let begun = Turn { side, from_us: at_us, to_us: at_us, apex_us: at_us, most: size };
+        let gathered = self.whole;
+        let rise = self.rise.filter(|(rising, _)| *rising == side && size >= self.sight.leave);
+        self.whole = if rise.is_some() { gathered + size * dt } else { 0.0 };
+        self.rise = rise.or((size >= self.sight.leave).then_some((side, at_us)));
+        let from_us = self.rise.map_or(at_us, |(_, since)| since);
+        let begun = Turn { side, from_us, to_us: at_us, apex_us: at_us, most: size };
         match &mut self.going {
             None if entered => {
                 self.going = Some(begun);
@@ -73,7 +85,7 @@ impl Turns {
             Some(turn) if turn.side != side || size < self.sight.leave => {
                 let done = Turn { to_us: at_us, ..*turn };
                 self.going = entered.then_some(begun);
-                if done.seconds() >= SHORTEST_S {
+                if done.seconds() >= SHORTEST_S && gathered >= self.sight.whole {
                     Now::Done(done)
                 } else if entered {
                     Now::Turning { deeper: true }
@@ -152,6 +164,12 @@ mod tests {
     fn a_straight_run_has_no_turns() {
         assert_eq!(ride(BY_EDGE, |t| 9.0 * libm::sinf(t * 3.0), 20.0).1, 0);
         assert_eq!(ride(BY_YAW, |t| 60.0 * libm::sinf(t * 40.0), 20.0).1, 0); // тряска
+        assert_eq!(ride(BY_YAW, |t| 30.0 * libm::sinf(t * 5.0), 20.0).1, 0); // плечи качаются по 12°
+    }
+
+    #[test]
+    fn a_gentle_arc_is_still_a_turn() {
+        assert_eq!(ride(BY_YAW, |t| 18.0 * libm::sinf(t * core::f32::consts::PI / 3.0), 18.5).1, 6);
     }
 
     #[test]

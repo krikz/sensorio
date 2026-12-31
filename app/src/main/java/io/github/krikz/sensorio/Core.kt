@@ -1,0 +1,39 @@
+package io.github.krikz.sensorio
+
+/** Ядро на Rust, `core/phone`. Замка внутри нет: звать из одной нити. */
+internal object Core {
+    init {
+        System.loadLibrary("sensorio")
+    }
+
+    /** Новое ядро; вернёт ручку, по которой его звать. */
+    @JvmStatic external fun create(sport: Int, leftFront: Boolean): Long
+
+    @JvmStatic external fun free(core: Long)
+
+    /** Пакет датчика: батарея, мВ, а выше шестнадцатого бита — состояние; не разобрался — -1. */
+    @JvmStatic external fun packet(core: Long, place: Int, bytes: ByteArray, arrivedUs: Long): Int
+
+    /** Отсчёт самого телефона: гироскоп, рад/с, и акселерометр, м/с². */
+    @JvmStatic
+    external fun moved(
+        core: Long, place: Int, atUs: Long, gx: Float, gy: Float, gz: Float, ax: Float, ay: Float, az: Float,
+    )
+
+    /** 0 — ждать, 1 — примерка, 2 — поехали. */
+    @JvmStatic external fun stage(core: Long, stage: Int)
+
+    /** События с прошлого раза, по строке JSON на каждое. */
+    @JvmStatic external fun run(core: Long, nowUs: Long): String?
+
+    /** Итог спуска, который не кончился сам. */
+    @JvmStatic external fun sumUp(core: Long): String?
+
+    /** Голень, бедро — левые и правые, таз, грудь: наклоны вперёд, °; поворот тела, °/с. Не видно — NaN. */
+    @JvmStatic external fun drawn(core: Long): FloatArray?
+
+    /** Как сидят датчики: сохранить и вернуть. */
+    @JvmStatic external fun mounts(core: Long): FloatArray?
+
+    @JvmStatic external fun wear(core: Long, saved: FloatArray)
+}

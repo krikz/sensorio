@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["motion", "device", "sim"]
+members = ["motion", "device", "phone", "sim"]
 
 [workspace.package]
 version = "0.1.0"

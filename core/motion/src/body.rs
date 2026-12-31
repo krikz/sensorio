@@ -107,6 +107,20 @@ impl Mount {
     pub const STRAIGHT: Mount =
         Mount { forward: Vec3::new(1.0, 0.0, 0.0), left: Vec3::new(0.0, 1.0, 0.0), up: Vec3::UP };
 
+    /// Девять чисел — сохранить.
+    pub fn to_array(self) -> [f32; 9] {
+        let [f, l, u] = [self.forward, self.left, self.up];
+        [f.x, f.y, f.z, l.x, l.y, l.z, u.x, u.y, u.z]
+    }
+
+    /// Из сохранённых; не три единичные перпендикулярные оси — `None`.
+    pub fn from_array(row: [f32; 9]) -> Option<Mount> {
+        let axis = |at: usize| Vec3::new(row[at], row[at + 1], row[at + 2]);
+        let mount = Mount { forward: axis(0), left: axis(3), up: axis(6) };
+        let whole = (mount.forward.cross(mount.left) - mount.up).norm() < 0.01 && (mount.up.norm() - 1.0).abs() < 0.01;
+        whole.then_some(mount)
+    }
+
     pub fn lean(&self, turn: Quat) -> Lean {
         let up = turn.up();
         let (ahead, aside, along) = (up.dot(self.forward), up.dot(self.left), up.dot(self.up));

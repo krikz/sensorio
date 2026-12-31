@@ -13,6 +13,7 @@
 |---|---|
 | [hardware](hardware/README.md) | из чего собрать датчик и где купить |
 | [hardware/case](hardware/case/README.md) | корпус: модель FreeCAD, STEP, STL |
+| [app](app/README.md) | приложение для Андроида: слушает датчики или сам телефон в кармане и говорит в наушник |
 | [core](core/README.md) | ядро на Rust: углы, повороты и подсказки; одно на датчик и на телефон |
 | `src`, `include`, `html` | прошивка и страница прежнего датчика на ESP32-C3, [описание](docs/esp32-c3.md) |
 

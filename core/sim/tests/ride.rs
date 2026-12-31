@@ -3,7 +3,7 @@
 use sensorio_motion::body::{Place, Side};
 use sensorio_motion::coach::BOARD;
 use sensorio_motion::trainer::Event;
-use sensorio_sim::session::{Setup, Story};
+use sensorio_sim::session::{Setup, Story, LEGS};
 use sensorio_sim::Angles;
 
 /// Связанные повороты на доске, левая нога впереди: 2 с на пятках, 2 с на носках. `heel` — сгиб колена на пятках.
@@ -132,6 +132,39 @@ fn one_sensor_on_the_belt_still_counts_turns() {
     let sides = sides(&story);
     assert!((19..=20).contains(&sides.len()), "{sides:?}");
     assert!(sides.windows(2).all(|pair| pair[0] != pair[1]));
+}
+
+#[test]
+fn a_run_is_summed_up_when_the_turns_are_over() {
+    // десять поворотов: на пятках по 3 с, на носках по 1,2 с — и дальше прямо
+    let arcs = |second: f64| {
+        let into = second % 4.2;
+        let (way, seconds) = if into < 3.0 { (1.0, 3.0) } else { (-1.0, 1.2) };
+        let into = if way > 0.0 { into } else { into - 3.0 };
+        let lean = if second < 21.0 { -40.0 * way * (into / seconds * std::f64::consts::PI).sin() } else { 0.0 };
+        Angles {
+            shank: [lean; 2],
+            thigh: [lean - 45.0; 2],
+            yaw: -(9.81 * (0.85 * lean).to_radians().tan() / 9.0).to_degrees(),
+            speed: [0.0, 9.0],
+            shake: 0.5,
+            ..Angles::default()
+        }
+    };
+    for places in [&LEGS[..], &[Place::Chest]] {
+        let story = Setup { places, seed: 17, ..Setup::default() }.ride(36.0, arcs);
+        let runs: Vec<_> = story
+            .events
+            .iter()
+            .filter_map(|(_, event)| if let Event::Run(run) = event { Some(*run) } else { None })
+            .collect();
+        assert_eq!(runs.len(), 1, "{places:?}: {:?}", story.events);
+        let (heel, toe) = (runs[0].left, runs[0].right);
+        println!("{heel:?} {toe:?} {:?}", story.said());
+        assert_eq!((heel.count, toe.count), (5, 5));
+        assert!(heel.seconds / 5.0 > 2.0 && toe.seconds / 5.0 < 1.3);
+        assert!(story.said().iter().any(|(_, words)| *words == "На носках держи дольше."), "{:?}", story.said());
+    }
 }
 
 #[test]

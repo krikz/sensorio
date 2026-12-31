@@ -8,10 +8,10 @@ use crate::{Air, Angles, Dice, Flaws, Ride, Sensor};
 
 /// Когда начинается сама езда, с: до неё — примерка.
 pub const START_S: f64 = 17.0;
-const FIT_S: f64 = 3.5;
+pub const FIT_S: f64 = 3.5;
 const SQUATS_S: f64 = 7.5;
 const SQUAT_S: f64 = 2.5;
-const GO_S: f64 = 16.5;
+pub const GO_S: f64 = 16.5;
 /// Датчик меряет столько раз в секунду.
 pub const RATE_HZ: f64 = 104.0;
 
@@ -98,8 +98,8 @@ impl Default for Setup<'_> {
 }
 
 impl Setup<'_> {
-    /// Проехать: `at` — углы от начала езды.
-    pub fn ride(&self, seconds: f64, at: impl Fn(f64) -> Angles) -> Story {
+    /// Что услышал бы телефон: примерка и езда, `at` — углы от её начала. И как человек двигался на самом деле.
+    pub fn air(&self, seconds: f64, at: impl Fn(f64) -> Angles) -> (Ride, Air) {
         // с места — плавно: рывок из стойки в стойку за один отсчёт упёрся бы в предел гироскопа
         let whole = Ride::new(START_S + seconds, |second| {
             let share = ((second - START_S + 1.5) / 1.5).clamp(0.0, 1.0);
@@ -119,6 +119,12 @@ impl Setup<'_> {
             let drift = dice.upto(40.0);
             air.carry(place, &packets, drift, self.lost, &mut dice);
         }
+        (whole, air)
+    }
+
+    /// Проехать с тренером.
+    pub fn ride(&self, seconds: f64, at: impl Fn(f64) -> Angles) -> Story {
+        let (whole, air) = self.air(seconds, at);
         let mut story = Story { events: Vec::new(), poses: Vec::new(), trainer: Trainer::new(self.sport, self.front) };
         let (mut fit, mut go, mut seen) = (false, false, 0);
         for (now_us, place, bytes) in &air.heard {

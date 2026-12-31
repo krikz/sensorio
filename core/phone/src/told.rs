@@ -1,0 +1,230 @@
+//! События — словами и строками JSON.
+
+use sensorio_motion::body::{Misfit, Side};
+use sensorio_motion::coach::{Mark, Marks, Sport};
+use sensorio_motion::trainer::{Arcs, Event, Run};
+
+/// Как зовут повороты: на доске — по канту, на лыжах — по стороне.
+fn side_name(side: Side, sport: Sport, front: Side) -> &'static str {
+    match (sport, side == front, side) {
+        (Sport::Board, true, _) => "пятки",
+        (Sport::Board, false, _) => "носки",
+        (_, _, Side::Left) => "влево",
+        (_, _, Side::Right) => "вправо",
+    }
+}
+
+fn number(value: Option<f32>) -> String {
+    value.map_or("null".into(), |value| format!("{value:.0}"))
+}
+
+fn marks_json(marks: &Marks) -> String {
+    let named = [
+        ("knee", Mark::Knee),
+        ("hip", Mark::Hip),
+        ("back", Mark::Back),
+        ("arm", Mark::Arm),
+        ("shin", Mark::Shin),
+        ("thigh", Mark::Thigh),
+        ("arc", Mark::Arc),
+    ];
+    let rows = named.map(|(name, mark)| format!("\"{name}\":{}", number(marks[mark as usize])));
+    format!("{{{}}}", rows.join(","))
+}
+
+/// Событие — строкой JSON.
+pub fn json(event: &Event, sport: Sport, front: Side) -> String {
+    match event {
+        Event::Say(words) => format!("{{\"is\":\"say\",\"say\":\"{words}\"}}"),
+        Event::Turn(turn, marks) => format!(
+            "{{\"is\":\"turn\",\"side\":\"{}\",\"left\":{},\"seconds\":{:.1},\"most\":{:.0},\"marks\":{}}}",
+            side_name(turn.side, sport, front),
+            turn.side == Side::Left,
+            turn.seconds(),
+            turn.most,
+            marks_json(marks)
+        ),
+        Event::Rep(depth, marks) => {
+            format!("{{\"is\":\"rep\",\"depth\":{depth:.0},\"marks\":{}}}", marks_json(marks))
+        }
+        Event::Run(run) => {
+            let rows = rows(run, sport).map(|row| format!("\"{row}\"")).collect::<Vec<_>>();
+            format!("{{\"is\":\"run\",\"say\":\"{}\",\"rows\":[{}]}}", spoken(run, sport, front), rows.join(","))
+        }
+        Event::Misfit(place, why) => {
+            let why = match why {
+                Misfit::Restless => "не постоял ровно",
+                Misfit::Shallow => "присел мелко",
+                Misfit::Crooked => "присел вкривь",
+            };
+            format!("{{\"is\":\"misfit\",\"place\":{},\"why\":\"{}: {why}\"}}", *place as u8, place.name())
+        }
+        Event::Fitted => "{\"is\":\"fitted\"}".into(),
+        Event::Gone(place) => format!("{{\"is\":\"gone\",\"place\":{}}}", *place as u8),
+        Event::Back(place) => format!("{{\"is\":\"back\",\"place\":{}}}", *place as u8),
+    }
+}
+
+/// «Один поворот, два поворота, пять поворотов».
+fn counted<'a>(count: u32, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    match (count % 100, count % 10) {
+        (11..=14, _) => many,
+        (_, 1) => one,
+        (_, 2..=4) => few,
+        _ => many,
+    }
+}
+
+/// Число словами, с большой буквы: голос читает «12» по-разному, а «двенадцать» — всегда верно. Дальше тридцати — цифрами.
+fn in_words(count: u32) -> String {
+    const WORDS: [&str; 20] = [
+        "Ноль",
+        "Один",
+        "Два",
+        "Три",
+        "Четыре",
+        "Пять",
+        "Шесть",
+        "Семь",
+        "Восемь",
+        "Девять",
+        "Десять",
+        "Одиннадцать",
+        "Двенадцать",
+        "Тринадцать",
+        "Четырнадцать",
+        "Пятнадцать",
+        "Шестнадцать",
+        "Семнадцать",
+        "Восемнадцать",
+        "Девятнадцать",
+    ];
+    match count {
+        0..=19 => WORDS[count as usize].into(),
+        20 => "Двадцать".into(),
+        21..=29 => format!("Двадцать {}", WORDS[count as usize - 20].to_lowercase()),
+        _ => count.to_string(),
+    }
+}
+
+/// «2,1 секунды»: дробное число всегда просит этой формы.
+fn seconds(arcs: Arcs) -> String {
+    let tenths = (arcs.seconds * 10.0 / f32::from(arcs.count.max(1))).round() as u32;
+    if tenths.is_multiple_of(10) {
+        let whole = tenths / 10;
+        format!("{whole} {}", counted(whole, "секунда", "секунды", "секунд"))
+    } else {
+        format!("{},{} секунды", tenths / 10, tenths % 10)
+    }
+}
+
+/// Итог спуска — сказать в наушник: сколько, какие дуги и над чем работать.
+pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
+    let count = u32::from(run.turns());
+    let mut said = format!("{} {}.", in_words(count), counted(count, "поворот", "поворота", "поворотов"));
+    if run.left.count > 0 && run.right.count > 0 {
+        let first = if sport == Sport::Board { front } else { Side::Left };
+        let arcs = |side: Side| if side == Side::Left { run.left } else { run.right };
+        let name = |side| match side_name(side, sport, front) {
+            "пятки" => "На пятках",
+            "носки" => "на носках",
+            "влево" => "Влево",
+            _ => "вправо",
+        };
+        said += &format!(
+            " {} дуга {}, {} — {}.",
+            name(first),
+            seconds(arcs(first)),
+            name(first.other()),
+            seconds(arcs(first.other()))
+        );
+    }
+    let worst = sport
+        .rules()
+        .iter()
+        .zip(run.kept)
+        .filter(|(_, (seen, good))| *seen >= 3 && good * 2 < *seen)
+        .min_by_key(|(_, (seen, good))| u32::from(*good) * 100 / u32::from(*seen));
+    if let Some((rule, (seen, good))) = worst {
+        said += &format!(" Над чем работать: {} — вышло {good} из {seen}.", rule.name);
+    }
+    said
+}
+
+/// Итог по правилам — строками на экран.
+fn rows(run: &Run, sport: Sport) -> impl Iterator<Item = String> + '_ {
+    sport
+        .rules()
+        .iter()
+        .zip(run.kept)
+        .filter(|(_, (seen, _))| *seen > 0)
+        .map(|(rule, (seen, good))| format!("{}: {good} из {seen}", rule.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run() -> Run {
+        let mut run =
+            Run { left: Arcs { count: 7, seconds: 14.7 }, right: Arcs { count: 7, seconds: 9.8 }, ..Run::default() };
+        run.kept[0] = (7, 2);
+        run.kept[1] = (14, 13);
+        run
+    }
+
+    #[test]
+    fn a_run_is_told_in_plain_words() {
+        assert_eq!(
+            spoken(&run(), Sport::Board, Side::Left),
+            "Четырнадцать поворотов. На пятках дуга 2,1 секунды, на носках — 1,4 секунды. \
+             Над чем работать: колени на пятках — вышло 2 из 7."
+        );
+        assert_eq!(
+            spoken(
+                &Run {
+                    left: Arcs { count: 2, seconds: 4.0 },
+                    right: Arcs { count: 1, seconds: 1.0 },
+                    ..Run::default()
+                },
+                Sport::Ski,
+                Side::Left
+            ),
+            "Три поворота. Влево дуга 2 секунды, вправо — 1 секунда."
+        );
+    }
+
+    #[test]
+    fn counting_is_russian() {
+        let named = [1, 2, 5, 11, 12, 21, 24, 111, 122].map(|count| counted(count, "поворот", "поворота", "поворотов"));
+        assert_eq!(
+            named,
+            [
+                "поворот",
+                "поворота",
+                "поворотов",
+                "поворотов",
+                "поворотов",
+                "поворот",
+                "поворота",
+                "поворотов",
+                "поворота"
+            ]
+        );
+        assert_eq!([in_words(20), in_words(21), in_words(34)], ["Двадцать", "Двадцать один", "34"]);
+    }
+
+    #[test]
+    fn every_event_is_json() {
+        use sensorio_motion::body::Place;
+        for event in [
+            Event::Say("Ниже."),
+            Event::Run(run()),
+            Event::Fitted,
+            Event::Gone(Place::LeftArm),
+            Event::Misfit(Place::Pelvis, Misfit::Shallow),
+        ] {
+            serde_json::from_str::<serde_json::Value>(&json(&event, Sport::Board, Side::Left)).unwrap();
+        }
+    }
+}

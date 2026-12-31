@@ -1,0 +1,62 @@
+name: Приложение
+on:
+  push:
+    branches: [main]
+    paths: ["app/**", "core/**", ".github/workflows/app.yml"]
+  pull_request:
+    paths: ["app/**", "core/**", ".github/workflows/app.yml"]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 app/tools/voice.py
+      - run: rustup toolchain install 1.91.1 --profile minimal && rustup default 1.91.1
+      - run: bash app/native.sh
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - run: gradle lintRelease assembleRelease
+        working-directory: app
+      - run: cp app/build/outputs/apk/release/app-release.apk sensorio.apk 2>/dev/null || cp $(find app/build/outputs/apk/release -name '*.apk') sensorio.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sensorio-apk
+          path: sensorio.apk
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint
+          path: app/build/reports/
+
+  # встаёт ли, рисует ли и говорит ли: пример с шестью датчиками на настоящем Андроиде, без телефона
+  try:
+    needs: apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sensorio-apk
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash app/tools/try.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: screens/

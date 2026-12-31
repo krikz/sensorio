@@ -1,0 +1,20 @@
+[package]
+name = "sensorio-phone"
+description = "Половина ядра для телефона: пакеты и свой датчик — внутрь, слова и повороты — наружу"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "sensorio"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+sensorio-motion = { path = "../motion" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"

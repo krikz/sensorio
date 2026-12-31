@@ -1,0 +1,179 @@
+//! Половина ядра для телефона.
+//!
+//! Внутрь — пакеты датчиков по BLE и отсчёты собственного датчика телефона: в кармане он видит повороты и без остальных.
+//! Наружу — события строками JSON и поза для рисунка. Для Андроида — [`android`].
+
+mod told;
+
+#[cfg(target_os = "android")]
+mod android;
+
+use sensorio_motion::body::{Mount, Place, Side, PLACES};
+use sensorio_motion::coach::Sport;
+use sensorio_motion::fusion::Fusion;
+use sensorio_motion::math::{Quat, Vec3};
+use sensorio_motion::packet::{self, Sample};
+use sensorio_motion::trainer::{Event, Trainer};
+
+/// Ускорение свободного падения: Андроид отдаёт м/с², ядро считает в g.
+const G: f32 = 9.80665;
+/// По стольким микросекундам отсчётов меряем, как часто телефон их на самом деле отдаёт.
+const MEASURE_US: i64 = 1_000_000;
+/// Молчал дольше — ориентация потеряна, начинаем заново.
+const SILENT_US: i64 = 300_000;
+
+/// Собственный датчик телефона: частоту система обещает одну, а отдаёт другую.
+#[derive(Default)]
+struct Own {
+    fusion: Option<Fusion>,
+    waiting: Vec<(i64, Sample)>,
+    last_us: i64,
+}
+
+impl Own {
+    /// Отсчёт — и повороты, которые стали известны: сразу после замера частоты — вся первая секунда разом.
+    fn next(&mut self, at_us: i64, sample: Sample) -> Vec<(i64, Quat)> {
+        if at_us <= self.last_us {
+            return Vec::new();
+        }
+        if at_us - self.last_us > SILENT_US {
+            (self.fusion, self.waiting) = (None, Vec::new());
+        }
+        self.last_us = at_us;
+        if let Some(fusion) = &mut self.fusion {
+            return vec![(at_us, fusion.next(sample))];
+        }
+        self.waiting.push((at_us, sample));
+        let span = at_us - self.waiting[0].0;
+        if span < MEASURE_US {
+            return Vec::new();
+        }
+        let mut fusion = Fusion::new((self.waiting.len() - 1) as f32 * 1e6 / span as f32);
+        fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
+        let known = self.waiting.drain(..).map(|(time, sample)| (time, fusion.next(sample))).collect();
+        self.fusion = Some(fusion);
+        known
+    }
+}
+
+pub struct Phone {
+    trainer: Trainer,
+    sport: Sport,
+    front: Side,
+    own: [Own; PLACES],
+}
+
+impl Phone {
+    pub fn new(sport: Sport, front: Side) -> Self {
+        Phone { trainer: Trainer::new(sport, front), sport, front, own: Default::default() }
+    }
+
+    pub fn trainer(&mut self) -> &mut Trainer {
+        &mut self.trainer
+    }
+
+    /// Пакет датчика; в нём ещё заряд и состояние.
+    pub fn packet(&mut self, place: Place, bytes: &[u8], arrived_us: i64) -> Option<packet::Pose> {
+        self.trainer.heard(place, bytes, arrived_us)
+    }
+
+    /// Отсчёт телефона: гироскоп, рад/с, и акселерометр, м/с².
+    pub fn moved(&mut self, place: Place, at_us: i64, gyro: [f32; 3], accel: [f32; 3]) {
+        let vec = |v: [f32; 3]| Vec3::new(v[0], v[1], v[2]);
+        let sample = Sample { gyro: vec(gyro), accel: vec(accel) * (1.0 / G) };
+        for (time, turn) in self.own[place as usize].next(at_us, sample) {
+            self.trainer.moved(place, time, turn);
+        }
+    }
+
+    /// Дойти до нынешнего времени: события, по строке JSON на каждое.
+    pub fn run(&mut self, now_us: i64) -> Vec<String> {
+        let (sport, front) = (self.sport, self.front);
+        let mut lines = Vec::new();
+        self.trainer.run(now_us, &mut |event: Event| lines.push(told::json(&event, sport, front)));
+        lines
+    }
+
+    /// Итог спуска, который ещё не кончился: нажали «стоп».
+    pub fn sum_up(&self) -> Option<String> {
+        let run = self.trainer.summary();
+        (run.turns() > 0).then(|| told::json(&Event::Run(run), self.sport, self.front))
+    }
+
+    /// Поза для рисунка, °: голень, бедро — левые и правые, таз, грудь, поворот тела в секунду; не видно — NaN.
+    pub fn drawn(&self) -> [f32; 7] {
+        let pose = self.trainer.pose();
+        let lean = |place| pose.lean(place).map_or(f32::NAN, |lean| lean.forward);
+        [
+            lean(Place::LeftShank),
+            lean(Place::RightShank),
+            lean(Place::LeftThigh),
+            lean(Place::RightThigh),
+            lean(Place::Pelvis),
+            lean(Place::Chest),
+            pose.yaw.unwrap_or(f32::NAN),
+        ]
+    }
+
+    /// Как сидят датчики: по девять чисел на место, не примерен — NaN. Сохранить — и завтра не примерять заново.
+    pub fn mounts(&self) -> Vec<f32> {
+        self.trainer.mounts().iter().flat_map(|mount| mount.map_or([f32::NAN; 9], Mount::to_array)).collect()
+    }
+
+    pub fn wear(&mut self, saved: &[f32]) {
+        for (place, row) in Place::ALL.into_iter().zip(saved.chunks_exact(9)) {
+            if let Some(mount) = row.try_into().ok().and_then(Mount::from_array) {
+                self.trainer.wear(place, mount);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Телефон в нагрудном кармане: человек крутит связанные повороты, 2 с влево и 2 с вправо.
+    #[test]
+    fn a_phone_in_the_pocket_counts_turns() {
+        let mut phone = Phone::new(Sport::Board, Side::Left);
+        phone.trainer().go();
+        let (mut turns, mut runs) = (Vec::new(), Vec::new());
+        for step in 0..119 * 40 {
+            // телефон обещал 100 отсчётов в секунду, а отдаёт 119
+            let second = step as f32 / 119.0;
+            let yaw = if second < 24.0 { 50.0 * (second * std::f32::consts::PI / 2.0).sin() } else { 0.0 };
+            let at_us = 7_000_000 + (f64::from(step) * 1e6 / 119.0) as i64;
+            phone.moved(Place::Chest, at_us, [0.0, yaw.to_radians(), 0.0], [0.0, G, 0.0]); // карман: верх телефона — ось y
+            if step % 12 == 0 {
+                for line in phone.run(at_us) {
+                    let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    match event["is"].as_str().unwrap() {
+                        "turn" => turns.push(event["side"].as_str().unwrap().to_owned()),
+                        "run" => runs.push(event),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(turns.len(), 12, "{turns:?}");
+        assert!(turns.chunks(2).all(|pair| pair == ["пятки", "носки"]), "{turns:?}");
+        assert_eq!(runs.len(), 1);
+        let said = runs[0]["say"].as_str().unwrap();
+        println!("{said}");
+        assert!(said.starts_with("Двенадцать поворотов."), "{said}");
+    }
+
+    #[test]
+    fn saved_mounts_come_back() {
+        let mut phone = Phone::new(Sport::Ski, Side::Left);
+        phone.trainer().wear(Place::LeftShank, Mount::STRAIGHT);
+        let saved = phone.mounts();
+        assert_eq!(saved.len(), 9 * PLACES);
+        let mut other = Phone::new(Sport::Ski, Side::Left);
+        other.wear(&saved);
+        assert_eq!(other.trainer().mounts(), phone.trainer().mounts());
+        other.wear(&[0.5; 9 * PLACES]); // мусор из памяти — не посадка
+        assert_eq!(other.trainer().mounts(), phone.trainer().mounts());
+    }
+}

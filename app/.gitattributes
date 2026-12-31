@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.ogg binary
+*.rec binary
+*.keystore binary

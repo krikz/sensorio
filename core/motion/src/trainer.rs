@@ -5,7 +5,7 @@
 
 use crate::body::{Fitting, Misfit, Mount, Place, Pose, Side, PLACES};
 use crate::clock::Clock;
-use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS};
+use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES};
 use crate::fusion::Fusion;
 use crate::math::{degrees, Quat, Smooth};
 use crate::packet::{self, Sample};
@@ -48,6 +48,10 @@ impl Track {
         self.kept[(self.count + KEPT - 1) % KEPT]
     }
 
+    fn alive(&self) -> bool {
+        self.count > 0 && !self.gone
+    }
+
     /// Поворот в этот момент — между двумя соседними отсчётами.
     fn at(&self, at_us: i64) -> Option<Quat> {
         let known = self.count.min(KEPT);
@@ -85,6 +89,8 @@ pub enum Event {
     Turn(Turn, Marks),
     /// Было приседание: глубина сгиба колена.
     Rep(f32, Marks),
+    /// Спуск кончился: человек давно едет прямо или стоит.
+    Run(Run),
     /// Примерка этого датчика не вышла; остальные ждут.
     Misfit(Place, Misfit),
     /// Примерка кончилась, можно ехать.
@@ -92,6 +98,40 @@ pub enum Event {
     /// Датчик пропал — или нашёлся.
     Gone(Place),
     Back(Place),
+}
+
+/// Спуск: сколько поворотов в каждую сторону и сколько они длились.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Run {
+    pub from_us: i64,
+    pub to_us: i64,
+    pub left: Arcs,
+    pub right: Arcs,
+    /// Правила по порядку таблицы: сколько раз смотрели и сколько раз вышло.
+    pub kept: [(u16, u16); RULES],
+}
+
+/// Повороты в одну сторону.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Arcs {
+    pub count: u16,
+    pub seconds: f32,
+}
+
+impl Run {
+    pub fn turns(&self) -> u16 {
+        self.left.count + self.right.count
+    }
+
+    fn add(&mut self, turn: &Turn) {
+        if self.turns() == 0 {
+            self.from_us = turn.from_us;
+        }
+        self.to_us = turn.to_us;
+        let arcs = if turn.side == Side::Left { &mut self.left } else { &mut self.right };
+        arcs.count += 1;
+        arcs.seconds += turn.seconds();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +155,11 @@ const DOWN: f32 = 25.0;
 const RISEN: f32 = 10.0;
 /// Числа поворота сглажены на столько секунд: снег трясёт ногу.
 const EASE_S: f32 = 0.1;
+/// Столько без поворотов — спуск кончился, мкс; поворотов меньше — и спуска не было.
+const OVER_US: i64 = 12_000_000;
+const RUN_TURNS: u16 = 4;
+/// Дуги сравниваем, если вторая началась сразу за первой, мкс.
+const LINKED_US: i64 = 1_500_000;
 
 pub struct Trainer {
     sport: Sport,
@@ -132,6 +177,9 @@ pub struct Trainer {
     easing: [Smooth; MARKS],
     /// Числа в глубине нынешнего движения.
     deepest: Marks,
+    /// Прошлый поворот и нынешний спуск.
+    last: Option<Turn>,
+    run: Run,
     coach: Coach,
 }
 
@@ -151,6 +199,8 @@ impl Trainer {
             reps: Reps::default(),
             easing: [Smooth::default(); MARKS],
             deepest: [None; MARKS],
+            last: None,
+            run: Run::default(),
             coach: Coach::new(sport),
         }
     }
@@ -186,12 +236,28 @@ impl Trainer {
     pub fn go(&mut self) {
         self.turns = None;
         self.reps = Reps::default();
-        self.coach = Coach::new(self.sport);
+        self.again();
         self.stage = Stage::Going;
     }
 
     pub fn stop(&mut self) {
         self.stage = Stage::Idle;
+    }
+
+    /// Новый спуск — с чистого листа.
+    fn again(&mut self) {
+        self.last = None;
+        self.run = Run::default();
+        self.coach = Coach::new(self.sport);
+    }
+
+    /// Нынешний спуск, даже если он ещё не кончился.
+    pub fn summary(&self) -> Run {
+        let mut run = self.run;
+        for (kept, tally) in run.kept.iter_mut().zip(self.coach.tallies()) {
+            *kept = (tally.seen, tally.good);
+        }
+        run
     }
 
     /// Как сидят датчики: сохранить и вернуть завтра, если их не снимали.
@@ -356,36 +422,53 @@ impl Trainer {
     }
 
     fn riding(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
-        let edge = self.swing();
-        let Some(swing) = edge.or(self.pose.yaw) else { return };
-        if self.turns.is_none() || self.by_edge != edge.is_some() {
-            self.by_edge = edge.is_some();
-            self.turns = Some(Turns::new(if self.by_edge { BY_EDGE } else { BY_YAW }));
+        // по голеням, пока хоть одна жива и примерена; потерялся пакет-другой — это не повод переходить на поворот тела
+        let by_edge = [Place::LeftShank, Place::RightShank]
+            .iter()
+            .any(|&place| self.mounts[place as usize].is_some() && self.tracks[place as usize].alive());
+        if self.turns.is_none() || self.by_edge != by_edge {
+            self.by_edge = by_edge;
+            self.turns = Some(Turns::new(if by_edge { BY_EDGE } else { BY_YAW }));
         }
+        let Some(swing) = (if by_edge { self.swing() } else { self.pose.yaw }) else { return };
         let now_marks = self.marks();
         let Some(turns) = &mut self.turns else { return };
         match turns.next(at_us, swing, STEP_US as f32 / 1e6) {
-            Now::Straight => {}
+            Now::Straight => self.over(at_us, tell),
             Now::Turning { deeper } => {
                 if deeper {
                     self.deepest = now_marks;
                 }
             }
             Now::Done(turn) => {
-                let marks = self.deepest;
+                let mut marks = self.deepest;
+                let last = self.last.filter(|last| last.side != turn.side && turn.from_us - last.to_us < LINKED_US);
+                marks[Mark::Arc as usize] = last.map(|last| 100.0 * turn.seconds() / last.seconds());
+                self.last = Some(turn);
+                self.run.add(&turn);
                 tell(Event::Turn(turn, marks));
-                let edge = if self.sport != Sport::Board {
-                    When::Turn
-                } else if turn.side == self.front {
-                    When::Heel
-                } else {
-                    When::Toe
+                let side = match (self.sport, turn.side == self.front, turn.side) {
+                    (Sport::Board, true, _) => When::Heel,
+                    (Sport::Board, false, _) => When::Toe,
+                    (_, _, Side::Left) => When::Left,
+                    (_, _, Side::Right) => When::Right,
                 };
-                if let Some(words) = self.coach.look(at_us, &[When::Turn, edge], &marks) {
+                if let Some(words) = self.coach.look(at_us, &[When::Turn, side], &marks) {
                     tell(Event::Say(words));
                 }
             }
         }
+    }
+
+    /// Давно без поворотов — спуск кончился.
+    fn over(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
+        if self.run.turns() == 0 || at_us - self.run.to_us < OVER_US {
+            return;
+        }
+        if self.run.turns() >= RUN_TURNS {
+            tell(Event::Run(self.summary()));
+        }
+        self.again();
     }
 
     fn lifting(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
