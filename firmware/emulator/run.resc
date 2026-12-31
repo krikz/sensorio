@@ -27,8 +27,9 @@ sysbus WriteDoubleWord 0x100000A8 0xC011
 sysbus WriteDoubleWord 0x10000100 0x52840
 sysbus WriteDoubleWord 0x10000130 8
 sysbus WriteDoubleWord 0x10000134 3
-# новый: флеш пуст, вывод сброса и NFC загрузчик уже настроил
+# флеш пуст, только на месте настроек - остатки заводской прошивки; вывод сброса и NFC загрузчик уже настроил
 sysbus.nvmc Erase 0x0 0x100000
+sysbus.nvmc Litter 0xEC000 0x8000
 sysbus WriteDoubleWord 0x10001200 18
 sysbus WriteDoubleWord 0x10001204 18
 sysbus WriteDoubleWord 0x1000120C 0xFFFFFFFE

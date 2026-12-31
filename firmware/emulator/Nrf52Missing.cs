@@ -45,6 +45,14 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             machine.SystemBus.WriteBytes(Enumerable.Repeat((byte)0xFF, size).ToArray(), address);
         }
 
+        // Остатки чужой прошивки.
+        public void Litter(ulong address, int size)
+        {
+            var rubbish = new byte[size];
+            new Random(1).NextBytes(rubbish);
+            machine.SystemBus.WriteBytes(rubbish, address);
+        }
+
         public long Size => 0x1000;
 
         private const long Ready = 0x400;
