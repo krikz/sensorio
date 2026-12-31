@@ -41,6 +41,25 @@ adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
 sleep 5
 shot 7-going
 adb shell dumpsys activity services $name | grep -q "isForeground=true"
+# экран погашен, телефон стоит в кармане, человек крутит восемь поворотов по две секунды — и останавливается
+adb emu sensor set acceleration 0:9.81:0
+adb shell input keyevent KEYCODE_SLEEP
+for _ in 1 2 3 4; do
+  adb emu sensor set gyroscope 0:0.9:0
+  sleep 2
+  adb emu sensor set gyroscope 0:-0.9:0
+  sleep 2
+done
+adb emu sensor set gyroscope 0:0:0
+sleep 16
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
+sleep 2
+shot 8-pocket
 adb logcat -d > screens/log-going.txt
-! grep -E "FATAL EXCEPTION" screens/log-going.txt
+if grep -E "FATAL EXCEPTION" screens/log-going.txt; then exit 1; fi
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null
+adb pull -q /sdcard/ui.xml screens/pocket.xml
+grep -o 'text="[^"]*поворот[^"]*"' screens/pocket.xml
+grep -q "Восемь поворотов" screens/pocket.xml
 echo "примерка, пример, итог и карман — живы"
