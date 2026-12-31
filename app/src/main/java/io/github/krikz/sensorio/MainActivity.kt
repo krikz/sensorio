@@ -33,6 +33,9 @@ class MainActivity : ComponentActivity() {
                     pocket = trainer::pocket,
                     wear = trainer::wear,
                     update = trainer::update,
+                    check = trainer::check,
+                    checked = trainer::checked,
+                    tell = ::tell,
                     search = { on -> if (on) askRadio.launch(radioRights()) else trainer.search(false) },
                     fit = { noticed(trainer::fit) },
                     go = { noticed(trainer::go) },
@@ -63,6 +66,12 @@ class MainActivity : ComponentActivity() {
             then = act
             askNotice.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
         }
+    }
+
+    /** Послать слова: замеры датчика — тому, кто чинит. */
+    private fun tell(words: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, words)
+        startActivity(Intent.createChooser(send, null))
     }
 
     private fun share(names: List<String>) {

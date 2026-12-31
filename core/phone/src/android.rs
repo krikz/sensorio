@@ -9,6 +9,7 @@ use sensorio_motion::battery;
 use sensorio_motion::body::{Place, Side};
 use sensorio_motion::coach::Sport;
 
+use crate::check::Check;
 use crate::Phone;
 
 /// Ручка — в ядро. Ноль — ядра нет, и вызов ничего не делает.
@@ -121,7 +122,10 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_run(
     handle: jlong,
     now_us: jlong,
 ) -> jstring {
-    let lines = core(handle).map(|phone| phone.run(now_us)).unwrap_or_default();
+    told(&env, core(handle).map(|phone| phone.run(now_us)).unwrap_or_default())
+}
+
+fn told(env: &JNIEnv, lines: Vec<String>) -> jstring {
     if lines.is_empty() {
         return std::ptr::null_mut();
     }
@@ -160,4 +164,69 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_wear(env: JNIEnv, _: JClas
     if env.get_float_array_region(&saved, 0, &mut values).is_ok() {
         phone.wear(&values);
     }
+}
+
+// ------------------------------------------------------------------ проверка одного датчика
+
+/// Ручка — в проверку, по тем же правилам, что и [`core`].
+fn check<'a>(handle: jlong) -> Option<&'a mut Check> {
+    // SAFETY: ручку выдаёт только `checkNew`, после `checkFree` Kotlin её обнуляет, нить одна
+    unsafe { (handle as *mut Check).as_mut() }
+}
+
+/// Проверить датчик; `state` — что он сказал о себе в объявлении.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_checkNew(
+    _: JNIEnv,
+    _: JClass,
+    state: jint,
+    now_us: jlong,
+) -> jlong {
+    Box::into_raw(Box::new(Check::new(state as u8, now_us))) as jlong
+}
+
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_checkFree(_: JNIEnv, _: JClass, handle: jlong) {
+    if handle != 0 {
+        // SAFETY: ручку выдал `checkNew`, и больше её никто не тронет
+        drop(unsafe { Box::from_raw(handle as *mut Check) });
+    }
+}
+
+/// Пакет датчика: поза или, если `raw`, сырые отсчёты.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_checkPacket(
+    env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    raw: jboolean,
+    bytes: JByteArray,
+    arrived_us: jlong,
+) {
+    if let Some((check, bytes)) = check(handle).zip(env.convert_byte_array(&bytes).ok()) {
+        if raw != 0 {
+            check.raw(&bytes, arrived_us);
+        } else {
+            check.pose(&bytes);
+        }
+    }
+}
+
+/// Как громко телефон слышит датчик, дБм.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_checkSignal(_: JNIEnv, _: JClass, handle: jlong, dbm: jint) {
+    if let Some(check) = check(handle) {
+        check.signal(dbm);
+    }
+}
+
+/// Что сказать человеку и сделать телефону, по строке JSON; ничего — `null`.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_checkRun(
+    env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    now_us: jlong,
+) -> jstring {
+    told(&env, check(handle).map(|check| check.run(now_us)).unwrap_or_default())
 }

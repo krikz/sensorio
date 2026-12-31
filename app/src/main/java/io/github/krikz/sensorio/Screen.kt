@@ -51,6 +51,9 @@ class Hands(
     val pocket: (Pocket) -> Unit,
     val wear: (String, Place?) -> Unit,
     val update: (String) -> Unit,
+    val check: (String) -> Unit,
+    val checked: () -> Unit,
+    val tell: (String) -> Unit,
     val search: (Boolean) -> Unit,
     val fit: () -> Unit,
     val go: () -> Unit,
@@ -74,7 +77,11 @@ fun Screen(now: State, hands: Hands) {
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (now.stage == Stage.Idle) Ready(now, hands) else Going(now)
+            when {
+                now.check != null -> Checking(now.check, hands)
+                now.stage == Stage.Idle -> Ready(now, hands)
+                else -> Going(now)
+            }
         }
         now.trouble?.let { Words(it, Berry, 17.sp, Modifier.padding(vertical = 8.dp)) }
         Buttons(now, hands)
@@ -106,7 +113,9 @@ private fun Ready(now: State, hands: Hands) {
 @Composable
 private fun Sensors(now: State, hands: Hands) {
     Named("Датчики") {
-        now.worn.forEach { one -> SensorRow(one, { hands.wear(one.address, it) }, { hands.update(one.address) }) }
+        now.worn.forEach { one ->
+            SensorRow(one, { hands.wear(one.address, it) }, { hands.check(one.address) }, { hands.update(one.address) })
+        }
         val words = when {
             now.searching && now.worn.isEmpty() -> "Ищу… Пошевели датчик, чтобы он проснулся"
             now.searching -> "Хватит искать"
@@ -130,7 +139,7 @@ private fun advice(now: State): String? = when {
 }
 
 @Composable
-private fun SensorRow(one: Worn, wear: (Place?) -> Unit, update: () -> Unit) {
+private fun SensorRow(one: Worn, wear: (Place?) -> Unit, check: () -> Unit, update: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Plate)
@@ -150,6 +159,10 @@ private fun SensorRow(one: Worn, wear: (Place?) -> Unit, update: () -> Unit) {
                     wear(place)
                 })
             }
+            DropdownMenuItem({ Text("проверить, цел ли") }, {
+                open = false
+                check()
+            })
             if (one.plugged) {
                 DropdownMenuItem({ Text("обновить прошивку") }, {
                     open = false
@@ -168,6 +181,38 @@ private fun Summary(report: Report) {
     ) {
         Words(report.say, Snow, 19.sp)
         report.rows.forEach { Words(it, Mist, 16.sp) }
+    }
+}
+
+// ---------------------------------------------------------------------- проверка датчика
+
+@Composable
+private fun Checking(check: Check, hands: Hands) {
+    Words("Проверка", Snow, 26.sp, weight = FontWeight.Bold)
+    Words(check.name, Mist, 17.sp)
+    val tone = when (check.well) {
+        true -> Grass
+        false -> Berry
+        null -> Sun
+    }
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(tone).padding(18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Words(check.ask, if (check.well == false) Snow else Ink, 24.sp, weight = FontWeight.Bold, align = TextAlign.Center)
+    }
+    if (check.left.isNotEmpty()) {
+        Words(check.left, Snow, 72.sp, Modifier.fillMaxWidth(), FontWeight.Bold, TextAlign.Center)
+    }
+    check.rows.forEach { (well, say) ->
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Words(if (well) "✓" else "✗", if (well) Grass else Berry, 18.sp, weight = FontWeight.Bold)
+            Words(say, Snow, 17.sp)
+        }
+    }
+    if (check.numbers.isNotEmpty()) {
+        val letter = "${check.name}\n${check.rows.joinToString("\n") { it.second }}\n${check.numbers}"
+        Words("Отправить замеры", Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.tell(letter) }.padding(vertical = 6.dp))
     }
 }
 
@@ -263,6 +308,10 @@ private fun DrawScope.stick(from: Offset, to: Offset, tone: Color) {
 
 @Composable
 private fun Buttons(now: State, hands: Hands) {
+    if (now.check != null) {
+        Big("Закрыть", Plate, Snow, Modifier.clickable(role = Role.Button, onClick = hands.checked))
+        return
+    }
     if (now.stage != Stage.Idle) {
         Stop(hands.stop)
         return

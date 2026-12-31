@@ -11,8 +11,12 @@
 
 Первый воткнут в USB: попросят загрузчик - «станет диском» и уйдёт из эфира, как настоящий.
 
+Подписались на сырые отсчёты - датчик проверяют: он лежит на столе, по просьбе дрожит моторчиком, а через две секунды после
+этого его «берут в руку» и поворачивают всеми боками. У второго первое соединение ради проверки сорвётся: у живых телефонов это
+обычное дело.
+
 Строка печати - событие: «слышно <имя>», «опоздает», «телефон слушает», «телефон ушёл», «пропал», «играю примерку», «играю спуск»,
-«доиграл», «станет диском».
+«доиграл», «сорвётся», «проверяют», «толкнуть», «станет диском».
 """
 
 from __future__ import annotations
@@ -20,6 +24,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import gzip
+import math
+import random
 import struct
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -41,10 +47,30 @@ TICKS = 32768
 PACKET = 4 * 328  # между пакетами, 1/32768 с
 BATTERY, MILLIVOLTS = 67, 3900  # столько же скажет и прошивка
 Row = Tuple[float, bytes]  # когда дошёл, с от начала куска, и сам пакет
+RATE, COUNT = 208, 8  # отсчётов в секунду и в сыром пакете
+ZERO = (2.1, -1.4, 0.6)  # ноль гироскопа, °/с
+# рука поворачивает датчик: с какой секунды по какую, вокруг какой оси и как быстро, °/с
+HAND = ((2.0, 4.0, 0, 90.0), (4.5, 6.5, 1, 90.0), (7.0, 8.0, 2, 90.0))
+Quat = Tuple[float, float, float, float]  # w x y z: из осей датчика в земные
 
 
 def name_of(place: int) -> str:
     return f"Sensorio 44{0x50 + place:02X}"
+
+
+def turned(turn: Quat, axis: int, degrees: float) -> Quat:
+    """Датчик повернули ещё на столько вокруг его собственной оси."""
+    w, x, y, z = turn
+    cos, sin = math.cos(math.radians(degrees) / 2), math.sin(math.radians(degrees) / 2)
+    a, b, c = (sin if place == axis else 0.0 for place in range(3))
+    return (w * cos - x * a - y * b - z * c, w * a + x * cos + y * c - z * b,
+            w * b - x * c + y * cos + z * a, w * c + x * b - y * a + z * cos)
+
+
+def up(turn: Quat) -> Tuple[float, float, float]:
+    """Куда в осях датчика смотрит верх: столько и покажет акселерометр, g."""
+    w, x, y, z = turn
+    return 2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)
 
 
 def sections(record: Path) -> Dict[str, Dict[int, List[Row]]]:
@@ -75,9 +101,13 @@ class Sensor:
         self.rows: List[Row] = []
         self.began = 0.0
         self.connection: Optional[Connection] = None
-        self.listened = self.hidden = False
+        self.listened = self.hidden = self.flaky = False
         self.device: Optional[Device] = None
         self.pose = Characteristic(UUID(POSE), Characteristic.Properties.NOTIFY, Characteristic.READABLE)
+        self.raw = Characteristic(UUID(RAW), Characteristic.Properties.NOTIFY, Characteristic.READABLE)
+        self.examined = False
+        self.turn: Quat = (1.0, 0.0, 0.0, 0.0)
+        self.shaken: Optional[Tuple[float, float]] = None  # когда толкнули моторчиком и на сколько секунд
 
     async def appear(self) -> None:
         self.hci = await open_transport(f"android-netsim:name=sensor{self.place}")
@@ -85,12 +115,13 @@ class Sensor:
         self.device = Device.with_hci(name_of(self.place), address, self.hci.source, self.hci.sink)
         self.device.add_service(Service(UUID(SERVICE), [
             self.pose,
-            Characteristic(UUID(RAW), Characteristic.Properties.NOTIFY, Characteristic.READABLE),
+            self.raw,
             Characteristic(UUID(PUSH), Characteristic.Properties.WRITE_WITHOUT_RESPONSE, Characteristic.WRITEABLE,
                            CharacteristicValue(write=self.pushed)),
             Characteristic(UUID(DOOR), Characteristic.Properties.WRITE, Characteristic.WRITEABLE, CharacteristicValue(write=self.asked)),
         ]))
         self.pose.on("subscription", self.subscribed)
+        self.raw.on("subscription", self.heard_raw)
         self.device.on("connection", self.came)
         self.device.advertising_data = bytes(AdvertisingData([
             (AdvertisingData.FLAGS, bytes([0x06])),
@@ -111,6 +142,10 @@ class Sensor:
     def came(self, connection: Connection) -> None:
         self.connection = connection
         connection.on("disconnection", self.left)
+        if self.flaky:
+            self.flaky = False
+            print("сорвётся", name_of(self.place), flush=True)
+            asyncio.get_running_loop().create_task(connection.disconnect())
 
     async def hide(self, words: str, seconds: float) -> None:
         """Замолчать на столько секунд, а движение идёт своим чередом."""
@@ -126,7 +161,40 @@ class Sensor:
         await self.advertise()
 
     def pushed(self, _connection: object, value: bytes) -> None:
-        print("толкнуть", name_of(self.place), struct.unpack("<H", value)[0], "мс", flush=True)
+        lasts = struct.unpack("<H", value)[0]
+        self.shaken = (asyncio.get_running_loop().time(), lasts / 1000)
+        print("толкнуть", name_of(self.place), lasts, "мс", flush=True)
+
+    def heard_raw(self, _connection: object, notify: bool, _indicate: bool) -> None:
+        if notify and not self.examined:
+            print("проверяют", name_of(self.place), flush=True)
+            self.examined, self.turn, self.shaken = True, (1.0, 0.0, 0.0, 0.0), None
+            asyncio.get_running_loop().create_task(self.sound())
+
+    def feel(self, at: float) -> Tuple[int, ...]:
+        """Один отсчёт, как его отдаёт LSM6DS3: гироскоп и акселерометр."""
+        since, lasts = self.shaken or (math.inf, 0.0)
+        spin = [0.0, 0.0, 0.0]
+        for begins, ends, axis, speed in HAND:
+            if begins <= at - since < ends:
+                spin[axis] = speed
+                self.turn = turned(self.turn, axis, speed / RATE)
+        rustle = 0.4 if 0 <= at - since < lasts else 0.002
+        gyro = [value + zero + random.gauss(0, 0.05) for value, zero in zip(spin, ZERO)]
+        accel = [value + random.gauss(0, rustle) for value in up(self.turn)]
+        return (*(round(value / 0.07) for value in gyro), *(round(value / 0.000488) for value in accel))
+
+    async def sound(self) -> None:
+        """Сырые отсчёты, пока их слушают."""
+        loop, number = asyncio.get_running_loop(), 0
+        began = loop.time()
+        while self.examined and self.device is not None:
+            number += 1
+            due = began + number * COUNT / RATE
+            await asyncio.sleep(max(0.0, due - loop.time()))
+            rows = [self.feel(due - (COUNT - 1 - place) / RATE) for place in range(COUNT)]
+            head = struct.pack("<BBBBI", number & 0xFF, 0, COUNT, RATE // 2, int((due - began) * TICKS) & 0xFFFFFFFF)
+            await self.device.notify_subscribers(self.raw, head + b"".join(struct.pack("<6h", *row) for row in rows))
 
     def asked(self, _connection: object, value: bytes) -> None:
         """Загрузчик: слово целиком и только в USB, иначе отказ - как в прошивке."""
@@ -153,7 +221,7 @@ class Sensor:
     def left(self, _reason: int) -> None:
         if self.listened:
             print("телефон ушёл", name_of(self.place), flush=True)
-        self.connection, self.listened = None, False
+        self.connection, self.listened, self.examined = None, False, False
         if not self.hidden:
             asyncio.get_running_loop().create_task(self.advertise())
         self.crew.look()
@@ -179,6 +247,8 @@ class Sensor:
                 self.rows.pop(0)
                 self.body = row[1]
                 number, time = row[1][0] + self.shift[0], struct.unpack_from("<I", row[1], 4)[0] + self.shift[1]
+            if self.examined:  # поза - та же, что у сырых отсчётов
+                self.body = bytes(10) + struct.pack("<4h", *(round(value * 32767) for value in self.turn)) * 4
             fresh = bytearray(self.body)
             struct.pack_into("<BBHI", fresh, 0, number & 0xFF, 0, MILLIVOLTS, time & 0xFFFFFFFF)
             self.number, self.time = number + 1, time + PACKET
@@ -203,6 +273,8 @@ class Crew:
             self.late = 0
         if everyone and self.program and self.waiting is None:
             self.waiting = asyncio.get_running_loop().create_task(self.move(self.program.pop(0)))
+        elif everyone and self.waiting is None:
+            self.sensors[1].flaky = True  # всё сыграно, дальше его будут проверять
         elif not everyone and self.waiting is not None and self.waiting.done():
             self.waiting = None
 
