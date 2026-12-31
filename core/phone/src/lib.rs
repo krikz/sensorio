@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(said[0].1, "Можно приседать.");
         assert!((21.0..26.0).contains(&said[0].0), "{said:?}");
         let summary: serde_json::Value = serde_json::from_str(&phone.sum_up().unwrap()).unwrap();
-        assert_eq!(summary["say"], "Шесть приседаний. До низа — 4 из 6.");
+        assert_eq!(summary["say"], "Шесть приседаний. Мельче остальных — 2 из 6.");
     }
 
     #[test]

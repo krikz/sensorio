@@ -104,29 +104,42 @@ impl Turns {
     }
 }
 
-/// Приседания: сгиб дошёл до низа и вернулся.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Reps {
-    deepest: f32,
-    down: bool,
+/// По чему видно приседание, °: присел — больше первого, встал — меньше второго.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dip {
+    pub down: f32,
+    pub risen: f32,
 }
 
-/// Присел — и встал, °.
-const DOWN: f32 = 45.0;
-const RISEN: f32 = 20.0;
+/// По сгибу колена.
+pub const BY_KNEE: Dip = Dip { down: 45.0, risen: 20.0 };
+/// По наклону бедра. Телефон в кармане штанов повторяет бедро не целиком: в первой живой записи присед — это 38–47°.
+pub const BY_THIGH: Dip = Dip { down: 25.0, risen: 12.0 };
+/// Встал — это и когда от глубины осталась такая доля: телефон в кармане за подход съезжает.
+const RISEN_SHARE: f32 = 0.4;
+/// Быстрее не приседают, мкс: это шаг, бедро и колено ходят в нём так же далеко.
+const STEP_US: i64 = 800_000;
+
+/// Приседания: ушёл вниз и вернулся.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reps {
+    /// С какого времени человек не стоит и как низко уже был.
+    since_us: Option<i64>,
+    deepest: f32,
+}
 
 impl Reps {
-    /// `bend` — сгиб колена. Кончилось приседание — его глубина; `deeper` — ниже, чем до сих пор в этом.
-    pub fn next(&mut self, bend: f32) -> (Option<f32>, bool) {
-        if self.down && bend < RISEN {
-            let depth = self.deepest;
-            *self = Reps::default();
-            return (Some(depth), false);
+    /// `bend` — сгиб колена или наклон бедра. Кончилось приседание — его глубина; `deeper` — ниже, чем до сих пор в этом.
+    pub fn next(&mut self, at_us: i64, bend: f32, dip: Dip) -> (Option<f32>, bool) {
+        if bend < dip.risen.max(self.deepest * RISEN_SHARE) {
+            let Reps { since_us, deepest } = core::mem::take(self);
+            let slow = since_us.is_some_and(|since_us| at_us - since_us >= STEP_US);
+            return ((slow && deepest > dip.down).then_some(deepest), false);
         }
-        self.down |= bend > DOWN;
+        self.since_us.get_or_insert(at_us);
         let deeper = bend > self.deepest;
         self.deepest = self.deepest.max(bend);
-        (None, deeper && self.down)
+        (None, deeper && bend > dip.down)
     }
 }
 
@@ -177,17 +190,59 @@ mod tests {
         assert_eq!(ride(BY_EDGE, |t| if (1.0..1.2).contains(&t) { 40.0 } else { 0.0 }, 4.0).1, 0);
     }
 
-    #[test]
-    fn squats_are_counted_when_the_person_stands_up() {
-        let (mut reps, mut depths, mut count) = (Reps::default(), [0.0; 8], 0);
-        for step in 0..1000 {
-            let bend = 50.0 - 50.0 * libm::cosf(step as f32 * DT * core::f32::consts::TAU / 4.0);
-            if let (Some(depth), _) = reps.next(bend) {
+    /// Приседания и их глубина; `bend` — сгиб в каждую секунду.
+    fn squat(dip: Dip, bend: impl Fn(f32) -> f32, seconds: f32) -> ([f32; 64], usize) {
+        let (mut reps, mut depths, mut count) = (Reps::default(), [0.0; 64], 0);
+        for step in 0..(seconds / DT) as i64 {
+            if let (Some(depth), _) = reps.next(step * 20_000, bend(step as f32 * DT), dip) {
                 depths[count] = depth;
                 count += 1;
             }
         }
+        (depths, count)
+    }
+
+    #[test]
+    fn squats_are_counted_when_the_person_stands_up() {
+        let (depths, count) = squat(BY_KNEE, |t| 50.0 - 50.0 * libm::cosf(t * core::f32::consts::TAU / 4.0), 20.0);
         assert_eq!(count, 5);
         assert!(depths[..5].iter().all(|depth| (depth - 100.0).abs() < 1.0));
+    }
+
+    /// Живая запись, 31.12.2026: телефон в кармане штанов, шесть приседаний; наклон от стойки десять раз в секунду, °.
+    const POCKET: [u8; 183] = [
+        0, 0, 0, 1, 5, 8, 11, 14, 16, 18, 21, 25, 30, 35, 37, 36, 32, 27, 22, 17, 12, 7, 3, 2, 3, 3, 3, 2, 2, 3, 7, 8,
+        9, 11, 13, 18, 22, 28, 37, 43, 45, 42, 36, 31, 26, 20, 15, 10, 7, 6, 8, 8, 8, 8, 8, 8, 8, 7, 6, 5, 3, 2, 8, 12,
+        17, 21, 26, 31, 36, 40, 43, 43, 38, 33, 26, 22, 16, 12, 8, 4, 2, 2, 2, 2, 2, 3, 4, 6, 7, 10, 13, 16, 19, 23,
+        27, 32, 38, 43, 45, 44, 38, 32, 26, 21, 16, 12, 7, 3, 1, 2, 2, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 15, 17, 19,
+        22, 26, 31, 36, 41, 45, 45, 41, 36, 30, 25, 21, 16, 12, 8, 5, 4, 4, 4, 5, 5, 5, 6, 6, 7, 8, 9, 11, 13, 16, 20,
+        24, 30, 35, 41, 45, 46, 42, 36, 30, 25, 18, 13, 8, 4, 3, 3, 3, 4, 4, 5, 5, 5, 4, 3, 3, 3, 5,
+    ];
+
+    #[test]
+    fn six_real_squats_with_a_phone_in_the_pocket() {
+        let curve = |t: f32| {
+            let (at, share) = ((t * 10.0) as usize, (t * 10.0).fract());
+            f32::from(POCKET[at]) * (1.0 - share) + f32::from(POCKET[at + 1]) * share
+        };
+        let (depths, count) = squat(BY_THIGH, curve, 18.0);
+        assert_eq!(count, 6, "{:?}", &depths[..count]);
+        assert!(depths[..6].iter().all(|depth| (36.0..48.0).contains(depth)), "{:?}", &depths[..6]);
+    }
+
+    #[test]
+    fn walking_is_not_squatting() {
+        // шаг в секунду: бедро ходит от -10 до 30°, а колено в переносе сгибается до 60
+        let thigh = |t: f32| (10.0 + 20.0 * libm::sinf(t * core::f32::consts::TAU)).abs();
+        assert_eq!(squat(BY_THIGH, thigh, 30.0).1, 0);
+        let knee = |t: f32| 5.0 + 55.0 * libm::expf(-((t % 1.1 - 0.7) / 0.13) * ((t % 1.1 - 0.7) / 0.13));
+        assert_eq!(squat(BY_KNEE, knee, 30.0).1, 0);
+    }
+
+    #[test]
+    fn a_phone_that_slipped_in_the_pocket_still_counts() {
+        // телефон съехал: стоя он уже показывает 15°, и до двенадцати не возвращается
+        let (_, count) = squat(BY_THIGH, |t| 32.5 - 17.5 * libm::cosf(t * core::f32::consts::TAU / 3.0), 18.1);
+        assert_eq!(count, 6);
     }
 }

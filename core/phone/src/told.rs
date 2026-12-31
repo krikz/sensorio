@@ -174,16 +174,18 @@ pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
     said
 }
 
-/// Итог подхода: сколько присел и сколько раз — до низа.
+/// Итог подхода: сколько присел и сколько раз — до низа. Телефон в кармане низа не знает, и сравнивает приседания между собой.
 fn set(run: &Run) -> String {
     let count = u32::from(run.reps);
     let mut said = format!("{} {}.", in_words(count), counted(count, "приседание", "приседания", "приседаний"));
     let deep = Sport::Squat.rules().iter().position(|rule| rule.mark == Mark::Thigh);
-    if let Some((seen, good)) = deep.map(|place| run.kept[place]).filter(|(seen, _)| *seen > 0) {
-        said += &if good == seen {
-            " Все до низа.".into()
-        } else {
-            format!(" До низа — {good} из {seen}.")
+    let least = if run.by_phone { 3 } else { 1 };
+    if let Some((seen, good)) = deep.map(|place| run.kept[place]).filter(|(seen, _)| *seen >= least) {
+        said += &match (run.by_phone, good == seen) {
+            (true, true) => " Все одной глубины.".into(),
+            (true, false) => format!(" Мельче остальных — {} из {seen}.", seen - good),
+            (false, true) => " Все до низа.".into(),
+            (false, false) => format!(" До низа — {good} из {seen}."),
         };
     }
     said
@@ -239,6 +241,10 @@ mod tests {
         assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Все до низа.");
         run.kept[1] = (12, 9);
         assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. До низа — 9 из 12.");
+        run.by_phone = true;
+        assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Мельче остальных — 3 из 12.");
+        run.kept[1] = (12, 12);
+        assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Все одной глубины.");
         assert!(json(&Event::Rep(1, Default::default()), Sport::Squat, Side::Left).contains("\"say\":\"Раз\""));
         assert!(
             json(&Event::Rep(22, Default::default()), Sport::Squat, Side::Left).contains("\"say\":\"Двадцать два\"")
