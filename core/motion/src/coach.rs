@@ -1,0 +1,328 @@
+//! Что подсказать и когда промолчать.
+//!
+//! Правила — таблица: в какой момент, какое число, каким ему быть. Хороший тренер говорит одно за раз: выбирает главное,
+//! ждёт, пока выйдет, хвалит и только потом берётся за следующее. Не выходит с трёх раз — оставляет до конца спуска.
+
+use crate::body::{mean, Pose, Side};
+
+/// Чем занят человек.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sport {
+    Board,
+    Ski,
+    Squat,
+}
+
+/// Когда смотреть на число: в глубине поворота или в самом низу приседания.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// На пятках и на носках — доска.
+    Heel,
+    Toe,
+    Turn,
+    Rep,
+}
+
+/// Числа, по которым судят. Углы — от того, как человек стоял на примерке, °.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Mark {
+    /// Сгиб колен, среднее двух ног.
+    Knee,
+    /// Насколько одно колено согнуто больше другого.
+    KneeGap,
+    /// Сгиб в тазу.
+    Hip,
+    /// Наклон спины вперёд.
+    Back,
+    /// Голени вперёд: давит ли человек в язык ботинка.
+    Shin,
+    /// Насколько голени стоят не вместе.
+    ShinGap,
+    /// Поднята рука: задняя на доске, любая — на лыжах.
+    Arm,
+    /// Бедро от стойки: 90 — параллельно полу.
+    Thigh,
+}
+
+pub const MARKS: usize = 8;
+
+/// Числа одного момента.
+pub type Marks = [Option<f32>; MARKS];
+
+const ALL: [Mark; MARKS] =
+    [Mark::Knee, Mark::KneeGap, Mark::Hip, Mark::Back, Mark::Shin, Mark::ShinGap, Mark::Arm, Mark::Thigh];
+
+/// Все числа позы. `front` — какая нога впереди на доске.
+pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
+    let both = |of: &dyn Fn(Side) -> Option<f32>| mean(of(Side::Left), of(Side::Right));
+    let gap = |of: &dyn Fn(Side) -> Option<f32>| Some((of(Side::Left)? - of(Side::Right)?).abs());
+    ALL.map(|mark| match mark {
+        Mark::Knee => both(&|side| pose.knee(side)),
+        Mark::KneeGap => gap(&|side| pose.knee(side)),
+        Mark::Hip => both(&|side| pose.hip(side)),
+        Mark::Back => pose.back(),
+        Mark::Shin => both(&|side| Some(pose.shank(side)?.forward)),
+        Mark::ShinGap => gap(&|side| Some(pose.shank(side)?.right)),
+        Mark::Arm if sport == Sport::Board => pose.arm(front.other()),
+        Mark::Arm => match (pose.arm(Side::Left), pose.arm(Side::Right)) {
+            (Some(left), Some(right)) => Some(left.max(right)),
+            (one, other) => one.or(other),
+        },
+        Mark::Thigh => both(&|side| Some(-pose.thigh(side)?.forward)),
+    })
+}
+
+/// Каким числу быть.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Need {
+    AtLeast(f32),
+    AtMost(f32),
+}
+
+impl Need {
+    pub fn met(self, value: f32) -> bool {
+        match self {
+            Need::AtLeast(least) => value >= least,
+            Need::AtMost(most) => value <= most,
+        }
+    }
+}
+
+/// Правило и слова к нему: попросить и похвалить.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rule {
+    pub name: &'static str,
+    pub when: When,
+    pub mark: Mark,
+    pub need: Need,
+    pub ask: &'static str,
+    pub praise: &'static str,
+}
+
+const fn rule(name: &'static str, when: When, mark: Mark, need: Need, ask: &'static str, praise: &'static str) -> Rule {
+    Rule { name, when, mark, need, ask, praise }
+}
+
+/// Правила по порядку важности. Пороги — отправная точка по разбору роликов со склона (31.12.2026) и учебникам, а не
+/// измеренная норма: их подправит первая же запись с настоящих датчиков.
+pub const BOARD: &[Rule] = &[
+    rule("колени на пятках", When::Heel, Mark::Knee, Need::AtLeast(40.0), "Ниже. Сядь на стул.", "Вот так, сидишь."),
+    rule("задняя рука", When::Turn, Mark::Arm, Need::AtMost(55.0), "Рука. К бедру.", "Рука на месте."),
+    rule("таз на носках", When::Toe, Mark::Hip, Need::AtMost(35.0), "Таз вперёд.", "Хорошо, таз над доской."),
+    rule("колени на носках", When::Toe, Mark::Knee, Need::AtLeast(35.0), "Мягче колени.", "Колени работают."),
+];
+
+pub const SKI: &[Rule] = &[
+    rule("голени вперёд", When::Turn, Mark::Shin, Need::AtLeast(2.0), "Голенью в ботинок.", "Да, стоишь впереди."),
+    rule("ноги вместе", When::Turn, Mark::ShinGap, Need::AtMost(12.0), "Обе ноги на кант.", "Ноги идут вместе."),
+    rule("колени", When::Turn, Mark::Knee, Need::AtLeast(15.0), "Мягче колени.", "Колени работают."),
+    rule("руки", When::Turn, Mark::Arm, Need::AtMost(70.0), "Руки ниже и вперёд.", "Руки на месте."),
+];
+
+pub const SQUAT: &[Rule] = &[
+    rule("спина", When::Rep, Mark::Back, Need::AtMost(45.0), "Спину ровнее.", "Спина ровная."),
+    rule("глубина", When::Rep, Mark::Thigh, Need::AtLeast(80.0), "Глубже.", "Глубина есть."),
+    rule(
+        "поровну на ноги",
+        When::Rep,
+        Mark::KneeGap,
+        Need::AtMost(12.0),
+        "Поровну на обе ноги.",
+        "Ноги работают ровно.",
+    ),
+];
+
+/// Правил ни в одной таблице не больше.
+pub const RULES: usize = 4;
+
+impl Sport {
+    pub fn rules(self) -> &'static [Rule] {
+        match self {
+            Sport::Board => BOARD,
+            Sport::Ski => SKI,
+            Sport::Squat => SQUAT,
+        }
+    }
+}
+
+/// Между любыми двумя подсказками, мкс.
+const QUIET_US: i64 = 5_000_000;
+/// Ту же просьбу — не раньше, мкс.
+const SAME_US: i64 = 15_000_000;
+/// Из скольких последних раз и сколько плохих — повод просить; сколько хороших подряд — повод хвалить.
+const LOOK: u32 = 3;
+const BAD: u32 = 2;
+const GOOD: u32 = 2;
+/// Просить одно и то же — не больше.
+const TRIES: u8 = 3;
+
+/// Как дела с одним правилом.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Tally {
+    pub seen: u16,
+    pub good: u16,
+    /// Последние разы, младший бит — последний; единица — плохо.
+    past: u8,
+    asked: u8,
+    left: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Coach {
+    rules: &'static [Rule],
+    tallies: [Tally; RULES],
+    /// Над чем работаем.
+    focus: Option<usize>,
+    said_us: i64,
+    asked_us: i64,
+}
+
+impl Coach {
+    pub fn new(sport: Sport) -> Self {
+        Coach {
+            rules: sport.rules(),
+            tallies: [Tally::default(); RULES],
+            focus: None,
+            said_us: -QUIET_US,
+            asked_us: -SAME_US,
+        }
+    }
+
+    /// Момент настал: числа — и что сказать, если пора.
+    pub fn look(&mut self, at_us: i64, whens: &[When], marks: &Marks) -> Option<&'static str> {
+        let mut fresh = [None; RULES];
+        for (place, rule) in self.rules.iter().enumerate() {
+            let Some(value) = marks[rule.mark as usize].filter(|_| whens.contains(&rule.when)) else { continue };
+            let met = rule.need.met(value);
+            let tally = &mut self.tallies[place];
+            tally.seen += 1;
+            tally.good += u16::from(met);
+            tally.past = tally.past << 1 | u8::from(!met);
+            fresh[place] = Some(met);
+        }
+        if at_us - self.said_us < QUIET_US {
+            return None;
+        }
+        let said = self.working(at_us, &fresh).or_else(|| self.choose(at_us, &fresh))?;
+        self.said_us = at_us;
+        Some(said)
+    }
+
+    /// То, над чем работаем: вышло — похвалить, нет — напомнить или оставить.
+    fn working(&mut self, at_us: i64, fresh: &[Option<bool>; RULES]) -> Option<&'static str> {
+        let place = self.focus?;
+        let met = fresh[place]?;
+        let tally = &mut self.tallies[place];
+        if met {
+            if tally.past & ((1 << GOOD) - 1) == 0 {
+                self.focus = None;
+                tally.asked = 0;
+                return Some(self.rules[place].praise);
+            }
+            return None;
+        }
+        if at_us - self.asked_us < SAME_US {
+            return None;
+        }
+        if tally.asked >= TRIES {
+            tally.left = true;
+            self.focus = None;
+            return None;
+        }
+        tally.asked += 1;
+        self.asked_us = at_us;
+        Some(self.rules[place].ask)
+    }
+
+    /// Главное из того, что не выходит. Пока над чем-то работаем — ничего.
+    fn choose(&mut self, at_us: i64, fresh: &[Option<bool>; RULES]) -> Option<&'static str> {
+        if self.focus.is_some() {
+            return None;
+        }
+        let place = (0..self.rules.len()).find(|&place| {
+            let tally = &self.tallies[place];
+            let bad = (tally.past & ((1 << LOOK) - 1)).count_ones();
+            fresh[place] == Some(false) && !tally.left && bad >= BAD
+        })?;
+        self.focus = Some(place);
+        self.tallies[place].asked = 1;
+        self.asked_us = at_us;
+        Some(self.rules[place].ask)
+    }
+
+    /// Итог: правило, сколько раз смотрели и сколько вышло.
+    pub fn tallies(&self) -> impl Iterator<Item = (&'static Rule, Tally)> + '_ {
+        self.rules.iter().zip(self.tallies).filter(|(_, tally)| tally.seen > 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heel(knee: f32) -> Marks {
+        let mut marks = [None; MARKS];
+        marks[Mark::Knee as usize] = Some(knee);
+        marks
+    }
+
+    /// Поворот на пятках раз в 4 с: что сказано на каждом.
+    fn ride<const N: usize>(knees: [f32; N]) -> [Option<&'static str>; N] {
+        let mut coach = Coach::new(Sport::Board);
+        let mut number = 0;
+        knees.map(|knee| {
+            number += 1;
+            coach.look(number * 4_000_000, &[When::Heel, When::Turn], &heel(knee))
+        })
+    }
+
+    #[test]
+    fn asks_after_the_second_bad_turn_and_praises_when_it_works() {
+        let said = ride([20.0, 22.0, 30.0, 44.0, 47.0, 50.0, 52.0]);
+        assert_eq!(said, [None, Some(BOARD[0].ask), None, None, Some(BOARD[0].praise), None, None]);
+    }
+
+    #[test]
+    fn one_bad_turn_is_nobodys_business() {
+        assert_eq!(ride([50.0, 20.0, 50.0, 50.0, 20.0, 50.0]), [None; 6]);
+    }
+
+    #[test]
+    fn gives_up_after_three_tries() {
+        let said = ride([10.0; 30]);
+        assert_eq!(said.iter().flatten().count(), usize::from(TRIES));
+        let times: [usize; 3] = {
+            let mut found = said.iter().enumerate().filter(|(_, said)| said.is_some()).map(|(number, _)| number);
+            [found.next().unwrap(), found.next().unwrap(), found.next().unwrap()]
+        };
+        assert!(times[1] - times[0] >= 4 && times[2] - times[1] >= 4, "{times:?}");
+        // не чаще раза в 15 с
+    }
+
+    #[test]
+    fn works_on_one_thing_at_a_time() {
+        let mut coach = Coach::new(Sport::Board);
+        let mut marks = heel(10.0);
+        marks[Mark::Arm as usize] = Some(90.0);
+        let said: [Option<&str>; 4] =
+            core::array::from_fn(|number| coach.look(number as i64 * 6_000_000, &[When::Heel, When::Turn], &marks));
+        assert_eq!(said, [None, Some(BOARD[0].ask), None, None]);
+    }
+
+    #[test]
+    fn a_missing_sensor_is_not_a_mistake() {
+        let mut coach = Coach::new(Sport::Board);
+        for number in 0..10 {
+            assert_eq!(coach.look(number * 6_000_000, &[When::Heel, When::Turn], &[None; MARKS]), None);
+        }
+        assert_eq!(coach.tallies().count(), 0);
+    }
+
+    #[test]
+    fn every_table_fits() {
+        for sport in [Sport::Board, Sport::Ski, Sport::Squat] {
+            assert!(sport.rules().len() <= RULES);
+        }
+    }
+}

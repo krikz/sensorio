@@ -1,0 +1,13 @@
+[package]
+name = "sensorio-device"
+description = "Ядро внутри датчика: отсчёты — в пакеты. Библиотека для прошивки на C, заголовок — include/sensorio.h"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+sensorio-motion = { path = "../motion" }

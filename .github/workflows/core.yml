@@ -1,0 +1,30 @@
+name: Ядро
+on:
+  push:
+    branches: [main]
+    paths: ["core/**", ".github/workflows/core.yml"]
+  pull_request:
+    paths: ["core/**", ".github/workflows/core.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.91.1 --profile minimal --component clippy,rustfmt --target thumbv7em-none-eabihf
+      - run: rustup default 1.91.1
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --release
+      # датчик: без операционной системы и без кучи
+      - run: cargo clippy --release -p sensorio-device --target thumbv7em-none-eabihf -- -D warnings
+      - run: cargo build --release -p sensorio-device --target thumbv7em-none-eabihf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sensorio-device-cortex-m4f
+          path: |
+            core/target/thumbv7em-none-eabihf/release/libsensorio_device.a
+            core/device/include/sensorio.h

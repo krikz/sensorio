@@ -1,0 +1,421 @@
+//! Всё вместе: датчики — в позу, поза — в повороты, повороты — в слова.
+//!
+//! Телефон отдаёт сюда пакеты и зовёт [`Trainer::run`]; назад приходят события: что сказать, какой был поворот, какой
+//! датчик пропал. Поза собирается с опозданием в четверть секунды — чтобы успели дойти пакеты всех датчиков.
+
+use crate::body::{Fitting, Misfit, Mount, Place, Pose, Side, PLACES};
+use crate::clock::Clock;
+use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS};
+use crate::fusion::Fusion;
+use crate::math::{degrees, Quat, Smooth};
+use crate::packet::{self, Sample};
+use crate::turns::{Now, Reps, Turn, Turns, BY_EDGE, BY_YAW};
+
+/// Шаг позы и насколько она отстаёт, мкс.
+const STEP_US: i64 = 20_000;
+const LATE_US: i64 = 250_000;
+/// Дыра больше этой — датчика в этот момент не было, мкс.
+const GAP_US: i64 = 200_000;
+/// Столько датчика не слышно — о нём пора сказать, мкс.
+const GONE_US: i64 = 3_000_000;
+/// Поворотов помним: треть секунды — хватает и на опоздание, и на скорость поворота.
+const KEPT: usize = 64;
+/// Курс меняется — смотрим на столько вперёд и назад, мкс.
+const YAW_US: i64 = 40_000;
+
+/// Повороты одного датчика по времени телефона.
+#[derive(Clone, Copy)]
+struct Track {
+    kept: [(i64, Quat); KEPT],
+    count: usize,
+    clock: Clock,
+    heard_us: i64,
+    gone: bool,
+}
+
+impl Track {
+    const EMPTY: Track =
+        Track { kept: [(0, Quat::NONE); KEPT], count: 0, clock: Clock::NEW, heard_us: i64::MIN / 2, gone: false };
+
+    fn push(&mut self, at_us: i64, turn: Quat) {
+        if self.count == 0 || at_us > self.last().0 {
+            self.kept[self.count % KEPT] = (at_us, turn);
+            self.count += 1;
+        }
+    }
+
+    fn last(&self) -> (i64, Quat) {
+        self.kept[(self.count + KEPT - 1) % KEPT]
+    }
+
+    /// Поворот в этот момент — между двумя соседними отсчётами.
+    fn at(&self, at_us: i64) -> Option<Quat> {
+        let known = self.count.min(KEPT);
+        let mut after: Option<(i64, Quat)> = None;
+        for back in 1..=known {
+            let (time, turn) = self.kept[(self.count - back) % KEPT];
+            if time <= at_us {
+                return match after {
+                    Some((next, other)) if next - time <= GAP_US => {
+                        Some(turn.between(other, (at_us - time) as f32 / (next - time) as f32))
+                    }
+                    None if at_us - time <= STEP_US => Some(turn),
+                    _ => None,
+                };
+            }
+            after = Some((time, turn));
+        }
+        None
+    }
+
+    /// Как быстро датчик поворачивается вокруг отвеса, °/с, влево — плюс.
+    fn yaw(&self, at_us: i64) -> Option<f32> {
+        let (before, after) = (self.at(at_us - YAW_US)?, self.at(at_us + YAW_US)?);
+        let change = after * before.back();
+        Some(degrees(2.0 * libm::atan2f(change.z, change.w.abs()) * change.w.signum()) / (2.0 * YAW_US as f32 / 1e6))
+    }
+}
+
+/// Что происходит.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// Сказать в наушник.
+    Say(&'static str),
+    /// Был поворот: какой и что в его глубине.
+    Turn(Turn, Marks),
+    /// Было приседание: глубина сгиба колена.
+    Rep(f32, Marks),
+    /// Примерка этого датчика не вышла; остальные ждут.
+    Misfit(Place, Misfit),
+    /// Примерка кончилась, можно ехать.
+    Fitted,
+    /// Датчик пропал — или нашёлся.
+    Gone(Place),
+    Back(Place),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    /// Ждём: углы видны, если датчики примерены, но никто никого не учит.
+    Idle,
+    /// Человек стоит прямо; с какого времени — ровно.
+    Standing { calm_us: Option<i64> },
+    /// Приседает: сколько раз уже и внизу ли сейчас.
+    Squatting { done: u8, down: bool },
+    /// Едет или занимается.
+    Going,
+}
+
+/// Стоять ровно столько, мкс, — и ровно это значит: быстрее стольких градусов в секунду не качается.
+const CALM_US: i64 = 2_000_000;
+const CALM: f32 = 25.0;
+/// Приседаний на примерке; присел — наклон больше, встал — меньше, °.
+const SQUATS: u8 = 3;
+const DOWN: f32 = 25.0;
+const RISEN: f32 = 10.0;
+/// Числа поворота сглажены на столько секунд: снег трясёт ногу.
+const EASE_S: f32 = 0.1;
+
+pub struct Trainer {
+    sport: Sport,
+    /// Какая нога на доске впереди.
+    front: Side,
+    tracks: [Track; PLACES],
+    fittings: [Fitting; PLACES],
+    mounts: [Option<Mount>; PLACES],
+    stage: Stage,
+    next_us: Option<i64>,
+    pose: Pose,
+    turns: Option<Turns>,
+    by_edge: bool,
+    reps: Reps,
+    easing: [Smooth; MARKS],
+    /// Числа в глубине нынешнего движения.
+    deepest: Marks,
+    coach: Coach,
+}
+
+impl Trainer {
+    pub fn new(sport: Sport, front: Side) -> Self {
+        Trainer {
+            sport,
+            front,
+            tracks: [Track::EMPTY; PLACES],
+            fittings: [Fitting::default(); PLACES],
+            mounts: [None; PLACES],
+            stage: Stage::Idle,
+            next_us: None,
+            pose: Pose::default(),
+            turns: None,
+            by_edge: false,
+            reps: Reps::default(),
+            easing: [Smooth::default(); MARKS],
+            deepest: [None; MARKS],
+            coach: Coach::new(sport),
+        }
+    }
+
+    /// Пакет с позой дошёл по BLE. Не разобрать — `None`; разобрался — он и есть: в нём заряд и состояние.
+    pub fn heard(&mut self, place: Place, bytes: &[u8], arrived_us: i64) -> Option<packet::Pose> {
+        let packet = packet::Pose::read(bytes)?;
+        let track = &mut self.tracks[place as usize];
+        track.clock.heard(packet.at, arrived_us);
+        for (ticks, turn) in packet.timed() {
+            if let Some(at_us) = track.clock.phone_us(ticks) {
+                track.push(at_us, turn);
+            }
+        }
+        track.heard_us = arrived_us;
+        Some(packet)
+    }
+
+    /// Поворот датчика, чьё время уже по часам телефона: его собственный датчик или разобранный сырой пакет.
+    pub fn moved(&mut self, place: Place, at_us: i64, turn: Quat) {
+        let track = &mut self.tracks[place as usize];
+        track.push(at_us, turn);
+        track.heard_us = at_us;
+    }
+
+    /// Начать примерку: сперва постоять, потом присесть.
+    pub fn fit(&mut self) {
+        self.fittings = [Fitting::default(); PLACES];
+        self.stage = Stage::Standing { calm_us: None };
+    }
+
+    /// Поехали. Примерку можно взять вчерашнюю — [`Trainer::wear`].
+    pub fn go(&mut self) {
+        self.turns = None;
+        self.reps = Reps::default();
+        self.coach = Coach::new(self.sport);
+        self.stage = Stage::Going;
+    }
+
+    pub fn stop(&mut self) {
+        self.stage = Stage::Idle;
+    }
+
+    /// Как сидят датчики: сохранить и вернуть завтра, если их не снимали.
+    pub fn mounts(&self) -> &[Option<Mount>; PLACES] {
+        &self.mounts
+    }
+
+    pub fn wear(&mut self, place: Place, mount: Mount) {
+        self.mounts[place as usize] = Some(mount);
+    }
+
+    pub fn pose(&self) -> &Pose {
+        &self.pose
+    }
+
+    pub fn coach(&self) -> &Coach {
+        &self.coach
+    }
+
+    /// Дойти до нынешнего времени телефона и рассказать, что было.
+    pub fn run(&mut self, now_us: i64, tell: &mut dyn FnMut(Event)) {
+        self.missing(now_us, tell);
+        let mut at_us = self.next_us.unwrap_or(now_us - LATE_US).max(now_us - 2 * LATE_US);
+        while at_us <= now_us - LATE_US {
+            self.step(at_us, tell);
+            at_us += STEP_US;
+        }
+        self.next_us = Some(at_us);
+    }
+
+    fn missing(&mut self, now_us: i64, tell: &mut dyn FnMut(Event)) {
+        for place in Place::ALL {
+            let track = &mut self.tracks[place as usize];
+            let gone = track.count > 0 && now_us - track.heard_us > GONE_US;
+            if gone != track.gone {
+                track.gone = gone;
+                tell(if gone { Event::Gone(place) } else { Event::Back(place) });
+            }
+        }
+    }
+
+    fn step(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
+        let turns: [Option<Quat>; PLACES] = core::array::from_fn(|place| self.tracks[place].at(at_us));
+        self.pose.at_us = at_us;
+        for (place, turn) in turns.iter().enumerate() {
+            self.pose.leans[place] = self.mounts[place].zip(*turn).map(|(mount, turn)| mount.lean(turn));
+        }
+        // поворачивается всё тело: курс берём у того, кто ближе к середине
+        let middle =
+            [Place::Pelvis, Place::Chest, Place::LeftThigh, Place::RightThigh, Place::LeftShank, Place::RightShank];
+        self.pose.yaw = middle.iter().find_map(|&place| self.tracks[place as usize].yaw(at_us));
+        match self.stage {
+            Stage::Idle => {}
+            Stage::Standing { calm_us } => self.standing(at_us, calm_us, &turns, tell),
+            Stage::Squatting { done, down } => self.squatting(done, down, &turns, tell),
+            Stage::Going if self.sport == Sport::Squat => self.lifting(at_us, tell),
+            Stage::Going => self.riding(at_us, tell),
+        }
+    }
+
+    fn standing(
+        &mut self,
+        at_us: i64,
+        calm_us: Option<i64>,
+        turns: &[Option<Quat>; PLACES],
+        tell: &mut dyn FnMut(Event),
+    ) {
+        let earlier: [Option<Quat>; PLACES] = core::array::from_fn(|place| self.tracks[place].at(at_us - 100_000));
+        let quick = turns.iter().zip(&earlier).filter_map(|(now, then)| {
+            let change = (*now)? * (*then)?.back();
+            Some(degrees(2.0 * libm::acosf(change.w.abs().min(1.0))) * 10.0)
+        });
+        let moves = quick.fold(None, |most: Option<f32>, speed| Some(most.map_or(speed, |most| most.max(speed))));
+        let Some(moves) = moves else { return };
+        if moves > CALM {
+            self.fittings = [Fitting::default(); PLACES];
+            self.stage = Stage::Standing { calm_us: None };
+            return;
+        }
+        for (fitting, turn) in self.fittings.iter_mut().zip(turns) {
+            if let Some(turn) = turn {
+                fitting.stand(*turn);
+            }
+        }
+        let since = calm_us.unwrap_or(at_us);
+        self.stage = Stage::Standing { calm_us: Some(since) };
+        if at_us - since >= CALM_US {
+            self.stage = Stage::Squatting { done: 0, down: false };
+            tell(Event::Say("Хорошо. Теперь три раза присядь, руки вперёд."));
+        }
+    }
+
+    fn squatting(&mut self, mut done: u8, mut down: bool, turns: &[Option<Quat>; PLACES], tell: &mut dyn FnMut(Event)) {
+        let mut most = 0.0_f32;
+        for (fitting, turn) in self.fittings.iter_mut().zip(turns) {
+            if let Some(turn) = turn {
+                fitting.squat(*turn);
+                most = most.max(fitting.tilt(*turn));
+            }
+        }
+        if most > DOWN {
+            down = true;
+        } else if down && most < RISEN {
+            (done, down) = (done + 1, false);
+        }
+        self.stage = Stage::Squatting { done, down };
+        if done == SQUATS {
+            self.fitted(tell);
+        }
+    }
+
+    fn fitted(&mut self, tell: &mut dyn FnMut(Event)) {
+        let mut wrong = false;
+        for place in Place::ALL {
+            if self.tracks[place as usize].count == 0 || self.tracks[place as usize].gone {
+                continue;
+            }
+            match self.fittings[place as usize].mount(place) {
+                Ok(mount) => self.mounts[place as usize] = Some(mount),
+                Err(why) => {
+                    wrong = true;
+                    tell(Event::Misfit(place, why));
+                }
+            }
+        }
+        if wrong {
+            for fitting in &mut self.fittings {
+                fitting.again();
+            }
+            self.stage = Stage::Squatting { done: 0, down: false };
+            tell(Event::Say("Не разобрал. Присядь ещё три раза, пониже и ровно."));
+        } else {
+            self.stage = Stage::Idle;
+            tell(Event::Fitted);
+            tell(Event::Say("Готово, датчики сидят."));
+        }
+    }
+
+    /// Числа позы, сглаженные.
+    fn marks(&mut self) -> Marks {
+        let mut now = marks(&self.pose, self.sport, self.front);
+        for (value, easing) in now.iter_mut().zip(&mut self.easing) {
+            *value = value.map(|value| easing.next(value, STEP_US as f32 / 1e6, EASE_S));
+        }
+        now
+    }
+
+    /// Наклон канта, влево — плюс: на доске — на пятки или на носки, на лыжах — вбок.
+    fn swing(&self) -> Option<f32> {
+        let shanks = [self.pose.shank(Side::Left), self.pose.shank(Side::Right)];
+        let count = shanks.iter().flatten().count();
+        if count == 0 {
+            return None;
+        }
+        let sum: f32 = shanks
+            .iter()
+            .flatten()
+            .map(|lean| if self.sport == Sport::Board { lean.forward } else { lean.right })
+            .sum();
+        let toes_go_left = self.sport == Sport::Board && self.front == Side::Right;
+        Some(sum / count as f32 * if toes_go_left { 1.0 } else { -1.0 })
+    }
+
+    fn riding(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
+        let edge = self.swing();
+        let Some(swing) = edge.or(self.pose.yaw) else { return };
+        if self.turns.is_none() || self.by_edge != edge.is_some() {
+            self.by_edge = edge.is_some();
+            self.turns = Some(Turns::new(if self.by_edge { BY_EDGE } else { BY_YAW }));
+        }
+        let now_marks = self.marks();
+        let Some(turns) = &mut self.turns else { return };
+        match turns.next(at_us, swing, STEP_US as f32 / 1e6) {
+            Now::Straight => {}
+            Now::Turning { deeper } => {
+                if deeper {
+                    self.deepest = now_marks;
+                }
+            }
+            Now::Done(turn) => {
+                let marks = self.deepest;
+                tell(Event::Turn(turn, marks));
+                let edge = if self.sport != Sport::Board {
+                    When::Turn
+                } else if turn.side == self.front {
+                    When::Heel
+                } else {
+                    When::Toe
+                };
+                if let Some(words) = self.coach.look(at_us, &[When::Turn, edge], &marks) {
+                    tell(Event::Say(words));
+                }
+            }
+        }
+    }
+
+    fn lifting(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
+        let marks = self.marks();
+        let Some(knee) = marks[Mark::Knee as usize].or(marks[Mark::Thigh as usize]) else { return };
+        let (depth, deeper) = self.reps.next(knee);
+        if deeper {
+            self.deepest = marks;
+        }
+        if let Some(depth) = depth {
+            let marks = self.deepest;
+            tell(Event::Rep(depth, marks));
+            if let Some(words) = self.coach.look(at_us, &[When::Rep], &marks) {
+                tell(Event::Say(words));
+            }
+        }
+    }
+}
+
+/// Датчик, от которого идут сырые отсчёты: телефон или датчик, у которого попросили их вместо позы.
+pub struct Raw {
+    fusion: Fusion,
+}
+
+impl Raw {
+    pub fn new(rate_hz: f32) -> Self {
+        Raw { fusion: Fusion::new(rate_hz) }
+    }
+
+    pub fn turn(&mut self, sample: Sample) -> Quat {
+        self.fusion.next(sample)
+    }
+}
