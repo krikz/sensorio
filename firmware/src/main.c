@@ -4,7 +4,6 @@
  */
 #include <errno.h>
 
-#include <zephyr/bluetooth/services/bas.h>
 #include <zephyr/fatal.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -34,7 +33,7 @@ static void housekeeping(int64_t *done)
 	}
 	*done = k_uptime_get();
 	power_measure();
-	(void)bt_bas_set_battery_level(power_percent());
+	link_tell_battery();
 	if (sensorio_get_zero(zero)) {
 		memory_keep_zero(zero);
 	}
@@ -114,7 +113,7 @@ static int stream(void)
 static int rest(void)
 {
 	int64_t moved = k_uptime_get(), kept = moved;
-	uint8_t trouble = imu_wired() ? 0 : LINK_NO_WIRE;
+	uint8_t trouble = imu_wire_lost() ? LINK_NO_WIRE : 0;
 	bool often = true;
 	int rc = imu_watch();
 
@@ -131,7 +130,7 @@ static int rest(void)
 			often = !often;
 			link_advertise(often, trouble);
 		}
-		if (!link_connected() && imu_wired() && (power_state() & SENSORIO_CHARGING) == 0 &&
+		if (!link_connected() && imu_wakes() && (power_state() & SENSORIO_CHARGING) == 0 &&
 		    k_uptime_get() - moved > CONFIG_SENSORIO_REST_S * MSEC_PER_SEC) {
 			power_off();
 		}
@@ -153,14 +152,14 @@ int main(void)
 		k_sleep(K_SECONDS(5));
 		sys_reboot(SYS_REBOOT_COLD);
 	}
-	(void)bt_bas_set_battery_level(power_percent());
+	link_tell_battery();
 	for (;;) {
 		int rc;
 
 		power_alive();
 		rc = imu_init();
 		if (rc == 0) {
-			power_blink(imu_wired() ? 2 : 3);
+			power_blink(imu_wire_lost() ? 3 : 2);
 		}
 		while (rc == 0) {
 			rc = link_listening() ? stream() : rest();

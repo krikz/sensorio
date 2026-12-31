@@ -6,4 +6,4 @@ manifest:
       revision: v4.5.1
       clone-depth: 1
       import:
-        name-allowlist: [cmsis_6, hal_nordic, mbedtls, picolibc, tf-psa-crypto]
+        name-allowlist: [cmsis_6, hal_espressif, hal_nordic, mbedtls, picolibc, tf-psa-crypto]

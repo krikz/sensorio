@@ -13,7 +13,7 @@ void power_alive(void);
 /* Померить аккумулятор. Раз в полминуты хватает. На зарядке его не видно, остаётся прежнее. */
 void power_measure(void);
 
-/* Аккумулятор. Ещё не знаем (с самого включения на зарядке) - 0 мВ и POWER_UNKNOWN процентов. */
+/* Аккумулятор. Не знаем (с самого включения на зарядке или плата мерить не умеет) - 0 мВ и POWER_UNKNOWN процентов. */
 #define POWER_UNKNOWN 0xff
 uint16_t power_millivolts(void);
 uint8_t power_percent(void);
@@ -27,7 +27,7 @@ void power_push(uint16_t milliseconds);
 /* Мигнуть столько раз. */
 void power_blink(uint8_t times);
 
-/* Глубокий сон: чип выключен, разбудит толчок. Не возвращается. */
+/* Глубокий сон: чип выключен, разбудит толчок. Не возвращается. Звать, только если imu_wakes(). */
 void power_off(void);
 
 #endif
