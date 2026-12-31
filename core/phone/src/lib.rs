@@ -17,6 +17,9 @@ use sensorio_motion::trainer::{Event, Trainer};
 
 /// Ускорение свободного падения: Андроид отдаёт м/с², ядро считает в g.
 const G: f32 = 9.80665;
+/// За столько секунд телефон верит акселерометру: быстрее, чем датчики на ногах. Ему нужен не кант до градуса, а отвес,
+/// который не теряется; на записях настоящих спусков с 8 с он терялся, и треть поворотов вместе с ним.
+const TRUST_S: f32 = 3.0;
 /// По стольким микросекундам отсчётов меряем, как часто телефон их на самом деле отдаёт.
 const MEASURE_US: i64 = 1_000_000;
 /// Молчал дольше — ориентация потеряна, начинаем заново.
@@ -48,7 +51,7 @@ impl Own {
         if span < MEASURE_US {
             return Vec::new();
         }
-        let mut fusion = Fusion::new((self.waiting.len() - 1) as f32 * 1e6 / span as f32);
+        let mut fusion = Fusion::trusting((self.waiting.len() - 1) as f32 * 1e6 / span as f32, TRUST_S);
         fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
         let known = self.waiting.drain(..).map(|(time, sample)| (time, fusion.next(sample))).collect();
         self.fusion = Some(fusion);
