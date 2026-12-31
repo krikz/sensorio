@@ -59,7 +59,11 @@ class Trainer(private val context: Context) {
     /** Примерить датчики: постоять и трижды присесть. */
     fun fit() = begin(Stage.Fitting, "Встань прямо и постой спокойно.")
 
-    fun go() = begin(Stage.Going, "Поехали.")
+    fun go() = if (screen.value.sport == Sport.Squat) {
+        begin(Stage.Going, "Положи телефон в карман штанов и встань прямо.")
+    } else {
+        begin(Stage.Going, "Поехали.")
+    }
 
     /** Показать на примере: записанная поездка с шестью датчиками. */
     fun example() {
@@ -109,7 +113,7 @@ class Trainer(private val context: Context) {
             if (core != 0L) return@post
             val now = screen.value
             val worn = now.worn.filter { it.place != null }
-            val listens = now.pocket.place != null && pocket.listen()
+            val listens = now.phone != null && pocket.listen()
             if (!listens && worn.isEmpty()) {
                 screen.update { it.copy(trouble = "Слушать некого: положи телефон в карман или надень датчики.") }
                 return@post
@@ -158,7 +162,7 @@ class Trainer(private val context: Context) {
     private fun nowUs() = SystemClock.elapsedRealtimeNanos() / 1000
 
     private fun pocketMoved(atUs: Long, gyro: FloatArray, accel: FloatArray) {
-        val place = screen.value.pocket.place
+        val place = screen.value.phone
         if (core == 0L || place == null) return
         Core.moved(core, place.ordinal, atUs, gyro[0], gyro[1], gyro[2], accel[0], accel[1], accel[2])
         record?.sample(atUs, place, gyro, accel)
@@ -263,7 +267,10 @@ class Trainer(private val context: Context) {
                 )
                 screen.update { it.copy(turns = (it.turns + row).takeLast(12)) }
             }
-            "rep" -> screen.update { it.copy(reps = it.reps + 1) }
+            "rep" -> {
+                screen.update { it.copy(reps = told.getInt("count")) }
+                voice.say(told.getString("say"))
+            }
             "run" -> {
                 val rows = told.getJSONArray("rows")
                 val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) })

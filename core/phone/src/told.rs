@@ -44,8 +44,9 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             turn.most,
             marks_json(marks)
         ),
-        Event::Rep(depth, marks) => {
-            format!("{{\"is\":\"rep\",\"depth\":{depth:.0},\"marks\":{}}}", marks_json(marks))
+        Event::Rep(count, marks) => {
+            let say = if *count == 1 { "Раз".into() } else { in_words(u32::from(*count)) };
+            format!("{{\"is\":\"rep\",\"count\":{count},\"say\":\"{say}\",\"marks\":{}}}", marks_json(marks))
         }
         Event::Run(run) => {
             let rows = rows(run, sport).map(|row| format!("\"{row}\"")).collect::<Vec<_>>();
@@ -75,7 +76,7 @@ fn counted<'a>(count: u32, one: &'a str, few: &'a str, many: &'a str) -> &'a str
     }
 }
 
-/// Число словами, с большой буквы: голос читает «12» по-разному, а «двенадцать» — всегда верно. Дальше тридцати — цифрами.
+/// Число словами, с большой буквы: голос читает «12» по-разному, а «двенадцать» — всегда верно. После тридцати — цифрами.
 fn in_words(count: u32) -> String {
     const WORDS: [&str; 20] = [
         "Ноль",
@@ -103,6 +104,7 @@ fn in_words(count: u32) -> String {
         0..=19 => WORDS[count as usize].into(),
         20 => "Двадцать".into(),
         21..=29 => format!("Двадцать {}", WORDS[count as usize - 20].to_lowercase()),
+        30 => "Тридцать".into(),
         _ => count.to_string(),
     }
 }
@@ -120,6 +122,9 @@ fn seconds(arcs: Arcs) -> String {
 
 /// Итог спуска — сказать в наушник: сколько, какие дуги и над чем работать.
 pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
+    if sport == Sport::Squat {
+        return set(run);
+    }
     let count = u32::from(run.turns());
     let mut said = format!("{} {}.", in_words(count), counted(count, "поворот", "поворота", "поворотов"));
     if run.left.count > 0 && run.right.count > 0 {
@@ -147,6 +152,21 @@ pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
         .min_by_key(|(_, (seen, good))| u32::from(*good) * 100 / u32::from(*seen));
     if let Some((rule, (seen, good))) = worst {
         said += &format!(" Над чем работать: {} — вышло {good} из {seen}.", rule.name);
+    }
+    said
+}
+
+/// Итог подхода: сколько присел и сколько раз — до низа.
+fn set(run: &Run) -> String {
+    let count = u32::from(run.reps);
+    let mut said = format!("{} {}.", in_words(count), counted(count, "приседание", "приседания", "приседаний"));
+    let deep = Sport::Squat.rules().iter().position(|rule| rule.mark == Mark::Thigh);
+    if let Some((seen, good)) = deep.map(|place| run.kept[place]).filter(|(seen, _)| *seen > 0) {
+        said += &if good == seen {
+            " Все до низа.".into()
+        } else {
+            format!(" До низа — {good} из {seen}.")
+        };
     }
     said
 }
@@ -191,6 +211,19 @@ mod tests {
                 Side::Left
             ),
             "Три поворота. Влево дуга 2 секунды, вправо — 1 секунда."
+        );
+    }
+
+    #[test]
+    fn a_set_of_squats_is_told_too() {
+        let mut run = Run { reps: 12, ..Run::default() };
+        run.kept[1] = (12, 12);
+        assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Все до низа.");
+        run.kept[1] = (12, 9);
+        assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. До низа — 9 из 12.");
+        assert!(json(&Event::Rep(1, Default::default()), Sport::Squat, Side::Left).contains("\"say\":\"Раз\""));
+        assert!(
+            json(&Event::Rep(22, Default::default()), Sport::Squat, Side::Left).contains("\"say\":\"Двадцать два\"")
         );
     }
 

@@ -26,6 +26,10 @@ def phrases() -> list:
     app = (ROOT / "app/src/main/java/io/github/krikz/sensorio/Trainer.kt").read_text(encoding="utf-8")
     found += re.findall(r'(?:voice\.say|speak)\("([^"]+)"\)', app)
     found += re.findall(r'begin\(Stage\.\w+, "([^"]+)"\)', app)
+    # счёт приседаний: «Раз», «Два» … «Тридцать»; дальше считает голос системы
+    told = (ROOT / "core/phone/src/told.rs").read_text(encoding="utf-8")
+    words = re.findall(r'"([А-Яа-яё]+)"', told[told.index("const WORDS"):told.index("match count {", told.index("const WORDS"))])
+    found += ["Раз", *words[2:], "Двадцать", *(f"Двадцать {word.lower()}" for word in words[1:10]), "Тридцать"]
     return list(dict.fromkeys(found))
 
 

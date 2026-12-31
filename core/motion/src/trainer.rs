@@ -3,12 +3,11 @@
 //! Телефон отдаёт сюда пакеты и зовёт [`Trainer::run`]; назад приходят события: что сказать, какой был поворот, какой
 //! датчик пропал. Поза собирается с опозданием в четверть секунды — чтобы успели дойти пакеты всех датчиков.
 
-use crate::body::{Fitting, Misfit, Mount, Place, Pose, Side, PLACES};
+use crate::body::{Fitting, Lean, Misfit, Mount, Place, Pose, Side, PLACES};
 use crate::clock::Clock;
 use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES};
-use crate::fusion::Fusion;
 use crate::math::{degrees, Quat, Smooth};
-use crate::packet::{self, Sample};
+use crate::packet;
 use crate::turns::{Now, Reps, Turn, Turns, BY_EDGE, BY_YAW};
 
 /// Шаг позы и насколько она отстаёт, мкс.
@@ -18,6 +17,8 @@ const LATE_US: i64 = 250_000;
 const GAP_US: i64 = 200_000;
 /// Столько датчика не слышно — о нём пора сказать, мкс.
 const GONE_US: i64 = 3_000_000;
+/// Приседания видны по бёдрам.
+const THIGHS: [Place; 2] = [Place::LeftThigh, Place::RightThigh];
 /// Поворотов помним: треть секунды — хватает и на опоздание, и на скорость поворота.
 const KEPT: usize = 64;
 /// Курс меняется — смотрим на столько вперёд и назад, мкс.
@@ -87,8 +88,8 @@ pub enum Event {
     Say(&'static str),
     /// Был поворот: какой и что в его глубине.
     Turn(Turn, Marks),
-    /// Было приседание: глубина сгиба колена.
-    Rep(f32, Marks),
+    /// Было приседание: которое по счёту и что в самом низу.
+    Rep(u16, Marks),
     /// Спуск кончился: человек давно едет прямо или стоит.
     Run(Run),
     /// Примерка этого датчика не вышла; остальные ждут.
@@ -100,13 +101,14 @@ pub enum Event {
     Back(Place),
 }
 
-/// Спуск: сколько поворотов в каждую сторону и сколько они длились.
+/// Спуск: сколько поворотов в каждую сторону и сколько они длились. В зале — подход: сколько приседаний.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Run {
     pub from_us: i64,
     pub to_us: i64,
     pub left: Arcs,
     pub right: Arcs,
+    pub reps: u16,
     /// Правила по порядку таблицы: сколько раз смотрели и сколько раз вышло.
     pub kept: [(u16, u16); RULES],
 }
@@ -149,6 +151,8 @@ enum Stage {
 /// Стоять ровно столько, мкс, — и ровно это значит: быстрее стольких градусов в секунду не качается.
 const CALM_US: i64 = 2_000_000;
 const CALM: f32 = 25.0;
+/// Телефон в кармане штанов стоит торчком: его экран смотрит вбок, а не вверх, — косинус угла.
+const UPRIGHT: f32 = 0.7;
 /// Приседаний на примерке; присел — наклон больше, встал — меньше, °.
 const SQUATS: u8 = 3;
 const DOWN: f32 = 25.0;
@@ -181,6 +185,9 @@ pub struct Trainer {
     last: Option<Turn>,
     run: Run,
     coach: Coach,
+    /// Приседает с одним телефоном в кармане: с какого времени он стоит спокойно и видели ли уже стойку.
+    calm_us: Option<i64>,
+    levelled: bool,
 }
 
 impl Trainer {
@@ -202,6 +209,8 @@ impl Trainer {
             last: None,
             run: Run::default(),
             coach: Coach::new(sport),
+            calm_us: None,
+            levelled: false,
         }
     }
 
@@ -237,7 +246,16 @@ impl Trainer {
         self.turns = None;
         self.reps = Reps::default();
         self.again();
+        if self.by_phone() {
+            self.fittings = [Fitting::default(); PLACES];
+            (self.calm_us, self.levelled) = (None, false);
+        }
         self.stage = Stage::Going;
+    }
+
+    /// Приседания с одним телефоном в кармане штанов: примерять нечего, хватит и стойки.
+    fn by_phone(&self) -> bool {
+        self.sport == Sport::Squat && THIGHS.iter().all(|&place| self.mounts[place as usize].is_none())
     }
 
     pub fn stop(&mut self) {
@@ -305,6 +323,9 @@ impl Trainer {
         for (place, turn) in turns.iter().enumerate() {
             self.pose.leans[place] = self.mounts[place].zip(*turn).map(|(mount, turn)| mount.lean(turn));
         }
+        if self.stage == Stage::Going && self.by_phone() {
+            self.level(at_us, &turns, tell);
+        }
         // поворачивается всё тело: курс берём у того, кто ближе к середине
         let middle =
             [Place::Pelvis, Place::Chest, Place::LeftThigh, Place::RightThigh, Place::LeftShank, Place::RightShank];
@@ -325,13 +346,7 @@ impl Trainer {
         turns: &[Option<Quat>; PLACES],
         tell: &mut dyn FnMut(Event),
     ) {
-        let earlier: [Option<Quat>; PLACES] = core::array::from_fn(|place| self.tracks[place].at(at_us - 100_000));
-        let quick = turns.iter().zip(&earlier).filter_map(|(now, then)| {
-            let change = (*now)? * (*then)?.back();
-            Some(degrees(2.0 * libm::acosf(change.w.abs().min(1.0))) * 10.0)
-        });
-        let moves = quick.fold(None, |most: Option<f32>, speed| Some(most.map_or(speed, |most| most.max(speed))));
-        let Some(moves) = moves else { return };
+        let Some(moves) = self.quickest(at_us, turns) else { return };
         if moves > CALM {
             self.fittings = [Fitting::default(); PLACES];
             self.stage = Stage::Standing { calm_us: None };
@@ -471,6 +486,41 @@ impl Trainer {
         self.again();
     }
 
+    /// Как быстро поворачивается самый непоседливый датчик, °/с.
+    fn quickest(&self, at_us: i64, turns: &[Option<Quat>; PLACES]) -> Option<f32> {
+        let speeds = turns.iter().zip(&self.tracks).filter_map(|(now, track)| {
+            let change = (*now)? * track.at(at_us - 100_000)?.back();
+            Some(degrees(2.0 * libm::acosf(change.w.abs().min(1.0))) * 10.0)
+        });
+        speeds.fold(None, |most: Option<f32>, speed| Some(most.map_or(speed, |most| most.max(speed))))
+    }
+
+    /// Телефон в кармане штанов: стойка — любая спокойная поза, в которой он торчком, а наклон бедра — наклон от неё. На
+    /// столе и внизу приседания он лежит плашмя, и за стойку их не примешь.
+    fn level(&mut self, at_us: i64, turns: &[Option<Quat>; PLACES], tell: &mut dyn FnMut(Event)) {
+        let calm = self.quickest(at_us, turns).is_some_and(|speed| speed < CALM);
+        for place in THIGHS.map(|place| place as usize) {
+            let Some(turn) = turns[place] else { continue };
+            if self.levelled {
+                let tilt = self.fittings[place].tilt(turn);
+                self.pose.leans[place] = Some(Lean { forward: -tilt, right: 0.0, total: tilt });
+            }
+            if !calm || turn.up().z.abs() > UPRIGHT {
+                self.calm_us = None;
+                continue;
+            }
+            let since = *self.calm_us.get_or_insert(at_us);
+            if at_us - since >= CALM_US {
+                self.fittings[place] = Fitting::default();
+                self.fittings[place].stand(turn);
+                if !self.levelled {
+                    self.levelled = true;
+                    tell(Event::Say("Можно приседать."));
+                }
+            }
+        }
+    }
+
     fn lifting(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
         let marks = self.marks();
         let Some(knee) = marks[Mark::Knee as usize].or(marks[Mark::Thigh as usize]) else { return };
@@ -478,27 +528,13 @@ impl Trainer {
         if deeper {
             self.deepest = marks;
         }
-        if let Some(depth) = depth {
+        if depth.is_some() {
             let marks = self.deepest;
-            tell(Event::Rep(depth, marks));
+            self.run.reps += 1;
+            tell(Event::Rep(self.run.reps, marks));
             if let Some(words) = self.coach.look(at_us, &[When::Rep], &marks) {
                 tell(Event::Say(words));
             }
         }
-    }
-}
-
-/// Датчик, от которого идут сырые отсчёты: телефон или датчик, у которого попросили их вместо позы.
-pub struct Raw {
-    fusion: Fusion,
-}
-
-impl Raw {
-    pub fn new(rate_hz: f32) -> Self {
-        Raw { fusion: Fusion::new(rate_hz) }
-    }
-
-    pub fn turn(&mut self, sample: Sample) -> Quat {
-        self.fusion.next(sample)
     }
 }
