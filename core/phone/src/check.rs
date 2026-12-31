@@ -11,17 +11,20 @@ use sensorio_motion::packet::{read_raw, state, Pose, Sample, TICKS};
 const LIE_US: i64 = 8_000_000;
 const RESTLESS_US: i64 = 60_000_000;
 const TURN_US: i64 = 45_000_000;
-/// Столько трясёт моторчик, мс, и столько после просьбы слушаем, дошла ли тряска.
+/// Столько трясёт моторчик, мс, и столько после каждой просьбы слушаем, дошла ли тряска. Просим дважды: просьба теряется
+/// молча, а человек пошёл бы перепаивать целые провода.
 const PUSH_MS: u16 = 400;
-const PUSH_US: i64 = 1_000_000;
+const PUSH_US: i64 = 700_000;
+const PUSHES: u8 = 2;
 /// Ни одного пакета за столько — датчик молчит.
 const SILENT_US: i64 = 10_000_000;
 /// Смирно — как в ядре: гироскоп гуляет не больше стольких °/с, акселерометр — стольких g.
 const STILL_GYRO: f32 = 1.5;
 const STILL_ACCEL: f32 = 0.04;
-/// Лёжа датчик показывает 1 g; ошибаться может на столько. Ноль гироскопа, °/с, — до десяти: дальше ядро его не ищет.
-const GRAVITY_OFF: f32 = 0.06;
-const ZERO_MOST: f32 = 10.0;
+/// Лёжа датчик показывает 1 g. По паспорту он ошибается на 0,04 g по каждой оси, а пайка добавляет своё: пять градусов
+/// наклона снимет примерка. Ноль гироскопа — до ±10 °/с на ось, у трёх вместе до 17: ядро найдёт его само.
+const GRAVITY_OFF: f32 = 0.10;
+const ZERO_MOST: f32 = 20.0;
 const HISS_MOST: f32 = 0.3;
 /// Отсчётов в секунду по паспорту и на какую долю он от него уходит.
 const RATE: f32 = 208.0;
@@ -88,7 +91,8 @@ pub struct Check {
     ticks: u32,
     raw_at: Option<u32>,
     still: Vec<Sample>,
-    /// Что пришло, пока трясёт моторчик, и самая сильная тряска одного пакета, g.
+    /// Сколько раз просили толкнуть, что пришло за это время и самая сильная тряска одного пакета, g.
+    pushes: u8,
     pushed: Vec<Sample>,
     buzz: f32,
     faced: [bool; 3],
@@ -117,6 +121,7 @@ impl Check {
             ticks: 0,
             raw_at: None,
             still: Vec::new(),
+            pushes: 0,
             pushed: Vec::new(),
             buzz: 0.0,
             faced: [false; 3],
@@ -224,12 +229,14 @@ impl Check {
                     told.push(self.done());
                 } else if lying >= LIE_US {
                     self.go(Step::Push, now_us);
-                    told.push(format!("{{\"is\":\"push\",\"ms\":{PUSH_MS}}}"));
                 }
             }
-            Step::Push if spent > PUSH_US => {
-                if (mean(&self.pushed).accel - mean(&self.still).accel).norm() > LIFTED {
-                    (self.buzz, self.pushed, self.still) = (0.0, Vec::new(), Vec::new());
+            Step::Push if spent > PUSH_US * i64::from(self.pushes) => {
+                if self.pushes < PUSHES {
+                    self.pushes += 1;
+                    told.push(format!("{{\"is\":\"push\",\"ms\":{PUSH_MS}}}"));
+                } else if (mean(&self.pushed).accel - mean(&self.still).accel).norm() > LIFTED {
+                    (self.pushes, self.buzz, self.pushed, self.still) = (0, 0.0, Vec::new(), Vec::new());
                     self.go(Step::Lie, now_us);
                 } else {
                     self.go(Step::Turn, now_us);
@@ -450,6 +457,8 @@ mod tests {
         signal: i32,
         /// Поднимет раньше просьбы — на толчке моторчика; один раз.
         hasty: bool,
+        /// Столько первых просьб толкнуть до датчика не дошло.
+        deaf: u32,
     }
 
     const FINE: Bench = Bench {
@@ -470,6 +479,7 @@ mod tests {
         state: 0,
         signal: -52,
         hasty: false,
+        deaf: 0,
     };
 
     /// Рука: два раза по пол-оборота, вокруг `x` и `y`, и четверть вокруг `z`; между ними передышка.
@@ -487,8 +497,8 @@ mod tests {
         fn examine(&self) -> Vec<Value> {
             let mut check = Check::new(self.told, 0);
             let (mut turn, mut seed, mut number, mut told) = (Quat::NONE, 1u32, 0u8, Vec::new());
-            let (mut taken, mut pushed): (Option<f32>, Option<f32>) = (None, None);
-            let mut hasty = self.hasty;
+            let (mut taken, mut lifted, mut pushed): (Option<f32>, Option<f32>, Option<f32>) = (None, None, None);
+            let (mut hasty, mut deaf) = (self.hasty, self.deaf);
             let (mut rows, mut turns) = (Vec::new(), Vec::new());
             let mut chance = || {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -498,7 +508,7 @@ mod tests {
                 let second = step as f32 / self.rate;
                 let at_us = (f64::from(step) * 1e6 / f64::from(self.rate)) as i64;
                 let mut spin = taken.filter(|_| !self.lazy).map_or(Vec3::default(), |from| hand(second - from));
-                if let (true, Some(from)) = (hasty, pushed) {
+                if let (true, Some(from)) = (hasty, lifted) {
                     // приподнял и положил обратно
                     spin.x = if second - from < 0.4 { 120.0 } else { -120.0 };
                     hasty = second - from < 0.8;
@@ -542,7 +552,11 @@ mod tests {
                         let say = line["say"].as_str().unwrap_or("").to_owned();
                         match line["is"].as_str().unwrap() {
                             "ask" if say.starts_with("Возьми") => taken = Some(second),
-                            "push" => pushed = Some(second),
+                            "push" => {
+                                lifted.get_or_insert(second);
+                                pushed = if deaf == 0 { Some(second) } else { None };
+                                deaf = deaf.saturating_sub(1);
+                            }
                             _ => {}
                         }
                         told.push(line);
@@ -589,7 +603,7 @@ mod tests {
     fn every_broken_part_is_named_and_only_it() {
         let faults = [
             (Bench { scale: 0.8, ..FINE }, "Акселерометр врёт: лёжа — 0,80 g."),
-            (Bench { zero: 14.0, ..FINE }, "Гироскоп сбит: ноль 14,0 °/с"),
+            (Bench { zero: 24.0, ..FINE }, "Гироскоп сбит: ноль 24,0 °/с"),
             (Bench { noise: (0.4, 0.002), ..FINE }, "Гироскоп шумит"),
             (Bench { rate: 150.0, ..FINE }, "Отсчётов в секунду — 150, по паспорту 208."),
             (Bench { axes: [1.0, 0.0, 1.0], ..FINE }, "Поворота вокруг оси y не чувствует."),
@@ -605,6 +619,22 @@ mod tests {
             let (well, bad) = bench.verdict();
             assert!(!well && bad.len() == 1 && bad[0].starts_with(expected), "{expected}: {bad:?}");
         }
+    }
+
+    /// Хуже паспорт LSM6DS3 не разрешает: ±10 °/с по каждой оси и ±40 мг, да ещё пайка.
+    #[test]
+    fn the_worst_chip_the_datasheet_allows_is_a_sound_one() {
+        for scale in [0.93, 1.07] {
+            let (well, bad) = Bench { zero: 17.3, scale, ..FINE }.verdict();
+            assert!(well, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_push_that_never_arrived_is_not_a_broken_wire() {
+        let (well, bad) = Bench { deaf: 1, ..FINE }.verdict();
+        assert!(well, "{bad:?}");
+        assert!(Bench { deaf: 2, ..FINE }.verdict().1[0].starts_with("Моторчика не чувствую"));
     }
 
     #[test]

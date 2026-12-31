@@ -12,10 +12,11 @@
 Первый воткнут в USB: попросят загрузчик - «станет диском» и уйдёт из эфира, как настоящий.
 
 Подписались на сырые отсчёты - датчик проверяют: он лежит на столе, по просьбе дрожит моторчиком, а через две секунды после
-этого его «берут в руку» и поворачивают всеми боками.
+этого его «берут в руку» и поворачивают всеми боками. У второго первое соединение ради проверки сорвётся: у живых телефонов это
+обычное дело.
 
 Строка печати - событие: «слышно <имя>», «опоздает», «телефон слушает», «телефон ушёл», «пропал», «играю примерку», «играю спуск»,
-«доиграл», «проверяют», «толкнуть», «станет диском».
+«доиграл», «сорвётся», «проверяют», «толкнуть», «станет диском».
 """
 
 from __future__ import annotations
@@ -100,7 +101,7 @@ class Sensor:
         self.rows: List[Row] = []
         self.began = 0.0
         self.connection: Optional[Connection] = None
-        self.listened = self.hidden = False
+        self.listened = self.hidden = self.flaky = False
         self.device: Optional[Device] = None
         self.pose = Characteristic(UUID(POSE), Characteristic.Properties.NOTIFY, Characteristic.READABLE)
         self.raw = Characteristic(UUID(RAW), Characteristic.Properties.NOTIFY, Characteristic.READABLE)
@@ -141,6 +142,10 @@ class Sensor:
     def came(self, connection: Connection) -> None:
         self.connection = connection
         connection.on("disconnection", self.left)
+        if self.flaky:
+            self.flaky = False
+            print("сорвётся", name_of(self.place), flush=True)
+            asyncio.get_running_loop().create_task(connection.disconnect())
 
     async def hide(self, words: str, seconds: float) -> None:
         """Замолчать на столько секунд, а движение идёт своим чередом."""
@@ -268,6 +273,8 @@ class Crew:
             self.late = 0
         if everyone and self.program and self.waiting is None:
             self.waiting = asyncio.get_running_loop().create_task(self.move(self.program.pop(0)))
+        elif everyone and self.waiting is None:
+            self.sensors[1].flaky = True  # всё сыграно, дальше его будут проверять
         elif not everyone and self.waiting is not None and self.waiting.done():
             self.waiting = None
 

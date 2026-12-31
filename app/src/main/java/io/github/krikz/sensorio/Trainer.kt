@@ -306,8 +306,9 @@ class Trainer(private val context: Context) {
         }
 
         override fun lost() {
+            val say = if (check != 0L) "Датчик пропал посреди проверки." else "Не вышло подключиться. Попробуй ещё раз."
             endCheck()
-            show { it.copy(ask = "Датчик пропал посреди проверки.", left = "", well = false) }
+            show { it.copy(ask = say, left = "", well = false) }
         }
 
         private fun heed(line: String) {

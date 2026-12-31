@@ -50,8 +50,7 @@ class Radio(
     /** Чью прошивку меняем и кому сказать, вышло ли. */
     private var updating: Pair<String, (Boolean) -> Unit>? = null
 
-    /** Кого проверяем и кому нести всё, что он шлёт. */
-    private var examined: Pair<String, Doctor>? = null
+    private var examined: Patient? = null
     private var searching = false
     private var listening = false
 
@@ -79,13 +78,13 @@ class Radio(
 
     /** Проверять этот датчик: нести его позу, сырые отсчёты и силу сигнала. */
     fun examine(address: String, doctor: Doctor) {
-        examined = address to doctor
+        examined = Patient(address, doctor)
         listen()
     }
 
     /** Толкнуть моторчиком того, кого проверяем. */
     fun push(ms: Int) {
-        val gatt = examined?.let { links[it.first] } ?: return
+        val gatt = examined?.let { links[it.address] } ?: return
         val motor = gatt.getService(SERVICE)?.getCharacteristic(PUSH) ?: return
         gatt.put(motor, byteArrayOf(ms.toByte(), (ms shr 8).toByte()), BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
     }
@@ -128,7 +127,7 @@ class Radio(
             leave(address)
             silent(address)
         }
-        examined?.second?.lost()
+        examined?.doctor?.lost()
         examined = null
         listening = false
         listen()
@@ -136,7 +135,8 @@ class Radio(
 
     /** Эфир нужен, пока ищем новых или не хватает своих. Лишний раз не дёргаем: пять запусков за полминуты — и молчит. */
     private fun listen(): Boolean {
-        val needed = searching || updating != null || examined?.let { it.first !in links } == true || wanted.any { it !in links }
+        val needed =
+            searching || updating != null || examined?.let { it.address !in links } == true || wanted.any { it !in links }
         val scanner = adapter?.takeIf { allowed() && it.isEnabled }?.bluetoothLeScanner
         if (scanner == null) {
             listening = false
@@ -175,10 +175,10 @@ class Radio(
         val told = result.scanRecord?.getManufacturerSpecificData(MAKER)?.takeIf { it.size >= 2 }
         found(address, name, told?.get(0)?.toInt()?.takeIf { it in 1..100 }, told?.get(1)?.toInt()?.and(0xFF) ?: 0)
         if (address in links || joining != null) return
-        val doctor = examined?.takeIf { it.first == address }?.second
+        val patient = examined?.takeIf { it.address == address }
         when {
             address == updating?.first -> join(result.device, Update(address))
-            doctor != null -> join(result.device, Visit(address, doctor))
+            patient != null -> join(result.device, Visit(patient))
             address in wanted -> join(result.device, Link(address))
         }
     }
@@ -312,7 +312,9 @@ class Radio(
     }
 
     /** Датчик, который проверяем: кроме позы, нужны сырые отсчёты и сила сигнала. */
-    private inner class Visit(address: String, private val doctor: Doctor) : Talk(address, POSE, RAW) {
+    private inner class Visit(private val patient: Patient) : Talk(patient.address, POSE, RAW) {
+        private val doctor = patient.doctor
+        private var met = false
         private val measure = object : Runnable {
             override fun run() {
                 if (links[address]?.readRemoteRssi() == true) work.postDelayed(this, SIGNAL_MS)
@@ -320,6 +322,7 @@ class Radio(
         }
 
         override fun ready(gatt: BluetoothGatt) {
+            met = true
             doctor.began()
             work.post(measure)
         }
@@ -332,10 +335,15 @@ class Radio(
 
         override fun parted() {
             work.removeCallbacks(measure)
+            // сорвалось, не начавшись, — у Андроида обычное дело: датчик объявится, и попробуем снова
+            if (!met && --patient.tries > 0) return
             examined = null
             doctor.lost()
         }
     }
+
+    /** Кого проверяем, кому нести всё, что он шлёт, и сколько раз ещё пробовать к нему подключиться. */
+    private class Patient(val address: String, val doctor: Doctor, var tries: Int = 3)
 
     /** Кому нести всё, что шлёт датчик, пока его проверяют. */
     interface Doctor {
