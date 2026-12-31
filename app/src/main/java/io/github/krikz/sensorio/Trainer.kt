@@ -25,7 +25,7 @@ class Trainer(private val context: Context) {
     val state: StateFlow<State> = screen.asStateFlow()
 
     private val voice = Voice(context)
-    private val pocket = PocketSensor(context, work, ::pocketMoved)
+    private val pocket = PocketSensor(context, work, ::pocketMoved, ::pocketPressed)
     private val radio = Radio(context, work, ::found, ::silent, ::packet)
     private var core = 0L
     private var record: Recorder? = null
@@ -219,6 +219,12 @@ class Trainer(private val context: Context) {
         if (core == 0L || place == null) return
         Core.moved(core, place.ordinal, atUs, gyro[0], gyro[1], gyro[2], accel[0], accel[1], accel[2])
         record?.sample(atUs, place, gyro, accel)
+    }
+
+    private fun pocketPressed(atUs: Long, hpa: Float) {
+        if (core == 0L) return
+        Core.pressed(core, atUs, hpa)
+        record?.pressure(atUs, hpa)
     }
 
     private fun found(address: String, name: String, battery: Int?, plugged: Boolean, trouble: String?) {

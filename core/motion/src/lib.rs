@@ -9,6 +9,7 @@ pub mod body;
 pub mod clock;
 pub mod coach;
 pub mod fusion;
+pub mod height;
 pub mod math;
 pub mod packet;
 pub mod trainer;

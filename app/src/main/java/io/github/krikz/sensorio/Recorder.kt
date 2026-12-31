@@ -12,8 +12,8 @@ import java.util.zip.GZIPOutputStream
 
 /**
  * Запись тренировки: по ней ядро и доводят. Строка — вид, время в микросекундах и дальше по виду:
- * `S` — отсчёт телефона (место, гироскоп, акселерометр), `P` — пакет датчика (место, байты), `C` — началась примерка,
- * `fit`, или дорога, `go`, и кто при этом надет, `E` — что ядро на это ответило.
+ * `S` — отсчёт телефона (место, гироскоп, акселерометр), `B` — давление воздуха, гПа, `P` — пакет датчика (место, байты),
+ * `C` — началась примерка, `fit`, или дорога, `go`, и кто при этом надет, `E` — что ядро на это ответило.
  */
 class Recorder(context: Context, head: String) {
     val file: File
@@ -31,6 +31,8 @@ class Recorder(context: Context, head: String) {
     fun sample(atUs: Long, place: Place, gyro: FloatArray, accel: FloatArray) {
         out.write("S,$atUs,${place.ordinal},${gyro[0]},${gyro[1]},${gyro[2]},${accel[0]},${accel[1]},${accel[2]}\n")
     }
+
+    fun pressure(atUs: Long, hpa: Float) = out.write("B,$atUs,$hpa\n")
 
     fun packet(atUs: Long, place: Place, bytes: ByteArray) {
         out.write("P,$atUs,${place.ordinal},")

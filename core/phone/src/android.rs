@@ -83,6 +83,20 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_moved(
     }
 }
 
+/// Давление воздуха, гПа.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_pressed(
+    _: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    at_us: jlong,
+    hpa: jfloat,
+) {
+    if let Some(phone) = core(handle) {
+        phone.pressed(at_us, hpa);
+    }
+}
+
 /// Примерка датчиков; надетые — битами по порядку мест.
 #[no_mangle]
 extern "system" fn Java_io_github_krikz_sensorio_Core_fit(_: JNIEnv, _: JClass, handle: jlong, worn: jint) {

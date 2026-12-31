@@ -95,6 +95,11 @@ impl Phone {
         }
     }
 
+    /// Давление воздуха по барометру телефона, гПа.
+    pub fn pressed(&mut self, at_us: i64, hpa: f32) {
+        self.trainer.rose(at_us, 44_330.0 * (1.0 - (hpa / 1013.25).powf(0.1903)));
+    }
+
     /// Дойти до нынешнего времени: события, по строке JSON на каждое.
     pub fn run(&mut self, now_us: i64) -> Vec<String> {
         let (sport, front) = (self.sport, self.front);
@@ -175,6 +180,34 @@ mod tests {
         let said = runs[0]["say"].as_str().unwrap();
         println!("{said}");
         assert!(said.starts_with("Двенадцать поворотов."), "{said}");
+    }
+
+    /// Телефон в нагрудном кармане целый день: сперва человек крутится в кафе, потом едет вниз.
+    #[test]
+    fn turning_about_in_a_cafe_is_not_a_run() {
+        let mut phone = Phone::new(Sport::Board, Side::Left);
+        phone.go(0);
+        let mut told = Vec::new();
+        for step in 0..100 * 100 {
+            let second = step as f32 / 100.0;
+            let at_us = 5_000_000 + i64::from(step) * 10_000;
+            // повороты по 2 с: с пятой по сороковую секунду — в кафе, с пятидесятой по восьмидесятую — на склоне
+            let turns = (5.0..41.0).contains(&second) || (50.0..82.0).contains(&second);
+            let yaw = if turns { 60.0 * (second * std::f32::consts::FRAC_PI_2).sin() } else { 0.0 };
+            phone.moved(Place::Chest, at_us, [0.0, yaw.to_radians(), 0.0], [0.0, G, 0.0]);
+            if step % 20 == 0 {
+                let metres = 2000.0 - 1.5 * (second - 48.0).clamp(0.0, 36.0) + 0.2 * (second * 1.7).sin();
+                phone.pressed(at_us, 1013.25 * (1.0 - metres / 44_330.0).powf(1.0 / 0.1903));
+                told.extend(phone.run(at_us).into_iter().map(|line| (second, line)));
+            }
+        }
+        assert!(told.iter().all(|(second, _)| *second > 50.0), "{told:?}");
+        let last: serde_json::Value = serde_json::from_str(&told.last().unwrap().1).unwrap();
+        let said = last["say"].as_str().unwrap();
+        println!("{said}");
+        assert!(
+            said.starts_with("Шестнадцать поворотов, вниз на ") || said.starts_with("Пятнадцать поворотов, вниз на ")
+        );
     }
 
     /// Телефон в кармане штанов: минуту лежал на столе, лёг в карман, человек присел шесть раз — два из них мелко.

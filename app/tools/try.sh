@@ -47,17 +47,21 @@ adb shell input keyevent KEYCODE_HOME
 adb shell am force-stop $name
 adb shell am start -W -n $name/.MainActivity
 sleep 3
+adb emu sensor set pressure 800 # две тысячи метров; поставить раньше, чем начнёт слушать, — иначе это прыжок
 press Поехали
 sleep 5
 shot 7-going
 adb shell dumpsys activity services $name | grep -q "isForeground=true"
-# экран погашен, телефон стоит в кармане, человек крутит восемь поворотов по две секунды — и останавливается
+# экран погашен, телефон стоит в кармане, человек крутит восемь поворотов по две секунды, каждый — на четыре метра ниже, — и
+# останавливается
 adb emu sensor set acceleration 0:9.81:0
 adb shell input keyevent KEYCODE_SLEEP
-for _ in 1 2 3 4; do
+for hpa in "800.4 800.8" "801.2 801.6" "802.0 802.4" "802.8 803.2"; do
   adb emu sensor set gyroscope 0:0.9:0
+  adb emu sensor set pressure "${hpa% *}"
   sleep 2
   adb emu sensor set gyroscope 0:-0.9:0
+  adb emu sensor set pressure "${hpa#* }"
   sleep 2
 done
 adb emu sensor set gyroscope 0:0:0
@@ -70,7 +74,7 @@ adb logcat -d > screens/log-going.txt
 if grep -E "FATAL EXCEPTION" screens/log-going.txt; then exit 1; fi
 words pocket
 grep -o 'text="[^"]*поворот[^"]*"' screens/pocket.xml
-grep -q "Восемь поворотов" screens/pocket.xml
+grep -q "Восемь поворотов, вниз на [0-9]* метр" screens/pocket.xml
 # приседания: телефон в кармане штанов, бедро за секунду ложится и за секунду встаёт — четыре раза
 press Стоп 900
 sleep 2

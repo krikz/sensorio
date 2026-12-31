@@ -28,6 +28,7 @@ fn take(phone: &mut Phone, kind: &str, at_us: i64, rest: &str) -> Option<()> {
             let [gx, gy, gz, ax, ay, az] = values[..] else { return None };
             phone.moved(place(number)?, at_us, [gx, gy, gz], [ax, ay, az]);
         }
+        "B" => phone.pressed(at_us, rest.parse().ok()?),
         "P" => {
             let (number, hex) = rest.split_once(',')?;
             phone.packet(place(number)?, &bytes(hex)?, at_us)?;
