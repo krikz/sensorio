@@ -144,7 +144,6 @@ int main(void)
 	int remembers;
 
 	(void)power_init();
-	power_blink(2);
 	remembers = memory_init();
 	if (remembers != 0) {
 		LOG_ERR("память не читается (%d): начну без нуля гироскопа", remembers);
@@ -160,8 +159,8 @@ int main(void)
 
 		power_alive();
 		rc = imu_init();
-		if (rc == 0 && !imu_wired()) {
-			power_blink(3);
+		if (rc == 0) {
+			power_blink(imu_wired() ? 2 : 3);
 		}
 		while (rc == 0) {
 			rc = link_listening() ? stream() : rest();

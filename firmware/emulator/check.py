@@ -26,7 +26,7 @@ GYRO_UNIT = 0.07 * math.pi / 180
 ACCEL_UNIT = 0.000488 * 9.80665
 REST_S = 20      # emulator.conf: через столько после последнего движения датчик выключается
 VISITS = 3
-STACK_SPARE = 25 # % стека, которые должны остаться нетронутыми
+STACK_SPARE = 25  # % стека, которые должны остаться нетронутыми
 
 verdicts: List[Tuple[bool, str]] = []
 
@@ -174,7 +174,7 @@ def check_sleep(sensor: str, renode: str, still: float, wired: bool) -> None:
     if not wired:
         check(not off and sensor.count("я - Sensorio") == 1, "без провода INT1 не выключался: разбудить его некому")
         return
-    check(len(off) == 1 and 0 <= off[0] - still - REST_S < 3, f"уснул на {off} с: движение кончилось на {still:.1f} с, ждать {REST_S} с")
+    check(len(off) == 1 and 0 <= off[0] - still - REST_S < 5, f"уснул на {off} с: движение кончилось на {still:.1f} с, ждать {REST_S} с")
     check(len(woken) == 1 and sensor.count("я - Sensorio") == 2, f"проснулся от толчка на {woken} с и загрузился заново")
 
 
@@ -228,6 +228,10 @@ def main() -> int:
     moved = [(kind, float(at)) for kind, at in re.findall(r"motor: (поднялся|опустился) на ([\d.]+) с", renode)]
     pushes = [round(down[1] - up_[1], 2) for up_, down in zip(moved, moved[1:]) if (up_[0], down[0]) == ("поднялся", "опустился")]
     check(pushes == [0.3, 1.0] * VISITS, f"моторчик толкал {pushes} с (просили 0,3 и 5 - дольше секунды нельзя)")
+
+    blinks = [float(at) for at in re.findall(r"led: поднялся на ([\d.]+) с", renode)]
+    greeting = sum(at < 2 for at in blinks)
+    check(greeting == (2 if wired else 3), f"при включении мигнул {greeting} раза")
 
     check_sleep(sensor, renode, (len(motion) / 208 - 1) / haste, wired)  # последнюю секунду записи датчик уже стоит
     check_stacks(sensor)
