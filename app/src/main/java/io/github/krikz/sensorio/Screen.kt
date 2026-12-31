@@ -1,8 +1,10 @@
 package io.github.krikz.sensorio
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -157,15 +159,15 @@ private fun Going(now: State) {
     ) {
         Words(now.said.ifEmpty { "Слушаю" }, if (now.said.isEmpty()) Mist else Ink, 24.sp, weight = FontWeight.Bold, align = TextAlign.Center)
     }
-    if (now.sport == Sport.Squat) {
-        Words("Приседаний: ${now.reps}", Snow, 26.sp)
-    } else {
-        Rhythm(now.turns)
+    when {
+        now.stage == Stage.Fitting -> Unit
+        now.sport == Sport.Squat -> Words("Приседаний: ${now.reps}", Snow, 26.sp)
+        else -> Rhythm(now.turns)
     }
     now.report?.let { Summary(it) }
 }
 
-/** Повороты: сколько длился каждый. Ровный ритм — полоски одной длины. */
+/** Повороты, последний сверху: сколько длился каждый. Ровный ритм — полоски одной длины. */
 @Composable
 private fun Rhythm(turns: List<TurnRow>) {
     if (turns.isEmpty()) {
@@ -174,7 +176,7 @@ private fun Rhythm(turns: List<TurnRow>) {
     }
     val longest = turns.maxOf { it.seconds }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        turns.forEach { turn ->
+        turns.asReversed().forEach { turn ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Bar(turn.takeIf { it.left }, longest, Alignment.CenterEnd, Modifier.weight(1f))
                 Spacer(Modifier.width(6.dp))
@@ -204,10 +206,12 @@ private fun Legs(figure: Figure) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.weight(1f).height(230.dp)) {
             val bone = size.height * 0.34f
-            val ankle = Offset(size.width * 0.5f, size.height * 0.94f)
+            val reach = up(up(Offset.Zero, shank, bone), thigh, bone).x // насколько таз ушёл вбок: рисуем посередине
+            val ankle = Offset(size.width * 0.5f - reach * 0.7f, size.height * 0.94f)
             val kneeAt = up(ankle, shank, bone)
             val hip = up(kneeAt, thigh, bone)
             val tone = if (knee > 140) Sun else Grass
+            drawLine(Mist, ankle - Offset(bone * 0.18f, 0f), ankle + Offset(bone * 0.42f, 0f), 9.dp.toPx(), StrokeCap.Round) // стопа
             stick(ankle, kneeAt, tone)
             stick(kneeAt, hip, tone)
             figure.back?.let { stick(hip, up(hip, it, bone * 0.95f), Snow) }
@@ -233,7 +237,7 @@ private fun DrawScope.stick(from: Offset, to: Offset, tone: Color) {
 @Composable
 private fun Buttons(now: State, hands: Hands) {
     if (now.stage != Stage.Idle) {
-        Big("Стоп", Berry, Snow, hands.stop)
+        Stop(hands.stop)
         return
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -242,17 +246,30 @@ private fun Buttons(now: State, hands: Hands) {
             Words("Примерить датчики", Sun, 17.sp, Modifier.clickable(role = Role.Button, onClick = hands.fit).padding(vertical = 10.dp))
         }
     }
-    Big("Поехали", Grass, Ink, hands.go)
+    Big("Поехали", Grass, Ink, Modifier.clickable(role = Role.Button, onClick = hands.go))
 }
 
 @Composable
-private fun Big(words: String, tone: Color, ink: Color, act: () -> Unit) {
+private fun Big(words: String, tone: Color, ink: Color, act: Modifier) {
     Box(
-        Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(20.dp)).background(tone).clickable(role = Role.Button, onClick = act),
+        Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(20.dp)).background(tone).then(act),
         contentAlignment = Alignment.Center,
     ) {
         Words(words, ink, 27.sp, weight = FontWeight.Bold)
     }
+}
+
+/** Остановить — удержать: в кармане экран и сам нажмётся. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Stop(stop: () -> Unit) {
+    var tapped by remember { mutableStateOf(false) }
+    Big(
+        if (tapped) "Удержи, чтобы кончить" else "Стоп",
+        Berry,
+        Snow,
+        Modifier.combinedClickable(role = Role.Button, onLongClick = stop) { tapped = true },
+    )
 }
 
 @Composable
