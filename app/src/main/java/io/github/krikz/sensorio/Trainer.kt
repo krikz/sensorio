@@ -121,7 +121,7 @@ class Trainer(private val context: Context) {
             open(stage, now.sport, now.leftFront)
             record = Recorder(context, "${now.sport}, ${if (now.leftFront) "левая" else "правая"} впереди, ${BuildConfig.VERSION_NAME}")
             record?.pressed(nowUs(), stage.name)
-            worn.forEach { radio.link(it.address) }
+            if (!radio.want(worn.map { it.address })) screen.update { it.copy(trouble = "Включи Bluetooth: датчиков не слышно.") }
             PocketService.start(context)
             voice.say(words)
             work.postDelayed(step, STEP_MS)
