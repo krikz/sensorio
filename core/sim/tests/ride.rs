@@ -1,6 +1,6 @@
 //! Едем с датчиками, которых ещё нет: сходятся ли углы и вовремя ли подсказки.
 
-use sensorio_motion::body::{Place, Side};
+use sensorio_motion::body::{Place, Side, PLACES};
 use sensorio_motion::coach::BOARD;
 use sensorio_motion::trainer::Event;
 use sensorio_sim::session::{Setup, Story, LEGS};
@@ -41,7 +41,8 @@ fn angles_are_right_within_a_few_degrees() {
     let mut worst: f64 = 0.0;
     for seed in 1..=8 {
         let story = Setup { seed, ..Setup::default() }.ride(60.0, carving(|_| 60.0));
-        assert!(story.events.iter().any(|(_, event)| *event == Event::Fitted), "примерка не вышла: {:?}", story.events);
+        let fitted = Event::Fitted { without: [false; PLACES] };
+        assert!(story.events.iter().any(|(_, event)| *event == fitted), "примерка не вышла: {:?}", story.events);
         let knee = story.error(|pose| pose.knee(Side::Left), |real| real.knee(0));
         let edge = story.error(|pose| Some(pose.shank(Side::Right)?.forward), |real| real.shank[1]);
         let back = story.error(|pose| pose.back(), |real| real.pelvis);

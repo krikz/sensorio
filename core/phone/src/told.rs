@@ -74,7 +74,11 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             };
             format!("{{\"is\":\"misfit\",\"place\":{},\"why\":\"{}: {why}\"}}", *place as u8, place.name())
         }
-        Event::Fitted => "{\"is\":\"fitted\"}".into(),
+        Event::Fitted { without } => {
+            let names: Vec<_> =
+                Place::ALL.iter().filter(|&&place| without[place as usize]).map(|place| place.name()).collect();
+            format!("{{\"is\":\"fitted\",\"without\":\"{}\"}}", names.join(", "))
+        }
         Event::Gone(place) => {
             format!("{{\"is\":\"gone\",\"place\":{},\"say\":\"Не слышу датчик {}.\"}}", *place as u8, on(*place))
         }
@@ -204,6 +208,7 @@ fn rows(run: &Run, sport: Sport) -> impl Iterator<Item = String> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sensorio_motion::body::PLACES;
 
     fn run() -> Run {
         let mut run =
@@ -276,7 +281,7 @@ mod tests {
         for event in [
             Event::Say("Ниже."),
             Event::Run(run()),
-            Event::Fitted,
+            Event::Fitted { without: [true; PLACES] },
             Event::Gone(Place::LeftArm),
             Event::Back(Place::LeftArm),
             Event::Misfit(Place::Pelvis, Misfit::Shallow),

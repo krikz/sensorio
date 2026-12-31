@@ -192,8 +192,9 @@ class Trainer(private val context: Context) {
 
     private fun keepMounts() {
         val all = Core.mounts(core) ?: return
-        val rows = screen.value.sensors.map { (place, one) ->
-            fitted(place, one) + "=" + all.drop(place.ordinal * MOUNT).take(MOUNT).joinToString(" ")
+        val rows = screen.value.sensors.mapNotNull { (place, one) ->
+            val row = all.drop(place.ordinal * MOUNT).take(MOUNT)
+            if (row.any { it.isNaN() }) null else fitted(place, one) + "=" + row.joinToString(" ")
         }
         saved.edit().putStringSet("fitted", rows.toSet()).apply()
     }
@@ -322,7 +323,8 @@ class Trainer(private val context: Context) {
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
             "fitted" -> {
-                screen.update { it.copy(trouble = null) }
+                val without = told.getString("without")
+                screen.update { it.copy(trouble = if (without.isEmpty()) null else "Не примерены: $without.") }
                 if (example == null) {
                     keepMounts()
                     work.post { if (thenGo && core != 0L) ride() else stop() }

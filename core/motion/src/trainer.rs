@@ -15,7 +15,8 @@ const STEP_US: i64 = 20_000;
 const LATE_US: i64 = 250_000;
 /// Дыра больше этой — датчика в этот момент не было, мкс.
 const GAP_US: i64 = 200_000;
-/// Столько датчика не слышно — о нём пора сказать, мкс. Откликнуться в первый раз — дольше: телефон зовёт их по одному.
+/// Столько датчика не слышно — о нём пора сказать, мкс. Откликнуться в первый раз — дольше: телефон зовёт их по одному. И
+/// дольше этого не ждём никого.
 const GONE_US: i64 = 3_000_000;
 const JOIN_US: i64 = 20_000_000;
 /// Приседания видны по бёдрам.
@@ -32,12 +33,20 @@ struct Track {
     count: usize,
     clock: Clock,
     heard_us: i64,
+    /// Датчика не слышно — и не слышно так давно, что ждать его незачем.
     gone: bool,
+    lost: bool,
 }
 
 impl Track {
-    const EMPTY: Track =
-        Track { kept: [(0, Quat::NONE); KEPT], count: 0, clock: Clock::NEW, heard_us: i64::MIN / 2, gone: false };
+    const EMPTY: Track = Track {
+        kept: [(0, Quat::NONE); KEPT],
+        count: 0,
+        clock: Clock::NEW,
+        heard_us: i64::MIN / 2,
+        gone: false,
+        lost: false,
+    };
 
     fn push(&mut self, at_us: i64, turn: Quat) {
         if self.count == 0 || at_us > self.last().0 {
@@ -95,8 +104,10 @@ pub enum Event {
     Run(Run),
     /// Примерка этого датчика не вышла; остальные ждут.
     Misfit(Place, Misfit),
-    /// Примерка кончилась, можно ехать.
-    Fitted,
+    /// Примерка кончилась, можно ехать — без этих: их не слышно или так и не поняли.
+    Fitted {
+        without: [bool; PLACES],
+    },
     /// Датчик пропал или так и не откликнулся — и нашёлся.
     Gone(Place),
     Back(Place),
@@ -158,6 +169,11 @@ const ASKED_US: i64 = 2_500_000;
 /// Стоять ровно столько, мкс, — и ровно это значит: быстрее стольких градусов в секунду не качается.
 const CALM_US: i64 = 2_000_000;
 const CALM: f32 = 25.0;
+/// Дольше просьбу не ждём, мкс: постоять и присесть. И просим столько раз: лучше ехать с теми, кого поняли, чем приседать до
+/// вечера.
+const STAND_US: i64 = 30_000_000;
+const SQUAT_US: i64 = 16_000_000;
+const TRIES: u8 = 2;
 /// Телефон в кармане штанов стоит торчком: его экран смотрит вбок, а не вверх, — косинус угла.
 const UPRIGHT: f32 = 0.7;
 /// Приседаний на примерке; присел — наклон больше, встал — меньше, °.
@@ -186,6 +202,9 @@ pub struct Trainer {
     fittings: [Fitting; PLACES],
     mounts: [Option<Mount>; PLACES],
     stage: Stage,
+    /// Примерка: докуда ждём нынешнюю просьбу и который это раз.
+    until_us: i64,
+    tries: u8,
     next_us: Option<i64>,
     pose: Pose,
     turns: Option<Turns>,
@@ -219,6 +238,8 @@ impl Trainer {
             fittings: [Fitting::default(); PLACES],
             mounts: [None; PLACES],
             stage: Stage::Idle,
+            until_us: 0,
+            tries: 0,
             next_us: None,
             pose: Pose::default(),
             turns: None,
@@ -262,6 +283,8 @@ impl Trainer {
     /// и посадка, снятая сейчас, потом обманет.
     pub fn fit(&mut self, worn: &[Place]) {
         self.expect(worn);
+        self.mounts = [None; PLACES];
+        self.tries = 0;
         self.stage = Stage::Gathering;
     }
 
@@ -337,11 +360,10 @@ impl Trainer {
         let waits_us = *self.waits_us.get_or_insert(now_us);
         for place in Place::ALL {
             let track = &mut self.tracks[place as usize];
-            let gone = if track.count > 0 {
-                now_us - track.heard_us > GONE_US
-            } else {
-                self.worn[place as usize] && now_us - waits_us > JOIN_US
-            };
+            let (silent_us, patience_us) =
+                if track.count > 0 { (now_us - track.heard_us, GONE_US) } else { (now_us - waits_us, JOIN_US) };
+            let gone = silent_us > patience_us && (track.count > 0 || self.worn[place as usize]);
+            track.lost = silent_us > JOIN_US;
             if gone != track.gone {
                 track.gone = gone;
                 tell(if gone { Event::Gone(place) } else { Event::Back(place) });
@@ -367,21 +389,24 @@ impl Trainer {
             Stage::Idle => {}
             Stage::Going if self.sport == Sport::Squat => self.lifting(at_us, tell),
             Stage::Going => self.riding(at_us, tell),
-            // кто-то ещё не откликнулся или пропал посреди примерки: без него она не кончится
-            _ if !self.gathered() => self.stage = Stage::Gathering,
+            // кто-то ещё не откликнулся или пропал посреди примерки: начнём, когда он вернётся
+            _ if self.waited().any(|track| !track.alive()) => self.stage = Stage::Gathering,
+            Stage::Gathering if self.waited().next().is_none() => self.fitted(at_us, tell), // никого и не слышно
             Stage::Gathering => {
                 self.fittings = [Fitting::default(); PLACES];
                 self.stage = Stage::Standing { calm_us: at_us + ASKED_US };
+                self.until_us = at_us + STAND_US;
                 tell(Event::Say("Встань прямо и постой спокойно."));
             }
+            _ if at_us > self.until_us => self.fitted(at_us, tell),
             Stage::Standing { calm_us } => self.standing(at_us, calm_us, &worn, tell),
-            Stage::Squatting { done, down } => self.squatting(done, down, &worn, tell),
+            Stage::Squatting { done, down } => self.squatting(at_us, done, down, &worn, tell),
         }
     }
 
-    /// Все ли надетые на связи.
-    fn gathered(&self) -> bool {
-        self.worn.iter().zip(&self.tracks).all(|(worn, track)| !worn || track.alive())
+    /// Надетые датчики, кроме тех, кого ждать уже незачем.
+    fn waited(&self) -> impl Iterator<Item = &Track> {
+        self.worn.iter().zip(&self.tracks).filter(|(worn, track)| **worn && !track.lost).map(|(_, track)| track)
     }
 
     fn standing(&mut self, at_us: i64, calm_us: i64, turns: &[Option<Quat>; PLACES], tell: &mut dyn FnMut(Event)) {
@@ -398,11 +423,19 @@ impl Trainer {
         }
         if at_us - calm_us >= CALM_US {
             self.stage = Stage::Squatting { done: 0, down: false };
+            self.until_us = at_us + SQUAT_US;
             tell(Event::Say("Хорошо. Теперь три раза присядь, руки вперёд."));
         }
     }
 
-    fn squatting(&mut self, mut done: u8, mut down: bool, turns: &[Option<Quat>; PLACES], tell: &mut dyn FnMut(Event)) {
+    fn squatting(
+        &mut self,
+        at_us: i64,
+        mut done: u8,
+        mut down: bool,
+        turns: &[Option<Quat>; PLACES],
+        tell: &mut dyn FnMut(Event),
+    ) {
         let mut most = 0.0_f32;
         for (fitting, turn) in self.fittings.iter_mut().zip(turns) {
             if let Some(turn) = turn {
@@ -417,14 +450,19 @@ impl Trainer {
         }
         self.stage = Stage::Squatting { done, down };
         if done == SQUATS {
-            self.fitted(tell);
+            self.fitted(at_us, tell);
         }
     }
 
-    fn fitted(&mut self, tell: &mut dyn FnMut(Event)) {
+    /// Просьбу выполнили — или ждать её больше нечего: кого поняли, тот примерен, остальных просим ещё раз.
+    fn fitted(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
         let (mut wrong, mut slept) = (false, false);
-        for place in Place::ALL.into_iter().filter(|&place| self.worn[place as usize]) {
-            match self.fittings[place as usize].mount(place) {
+        for place in Place::ALL {
+            let at = place as usize;
+            if !self.worn[at] || !self.tracks[at].alive() || self.mounts[at].is_some() {
+                continue;
+            }
+            match self.fittings[at].mount(place) {
                 Ok(mount) => self.mounts[place as usize] = Some(mount),
                 Err(why) => {
                     wrong = true;
@@ -433,18 +471,28 @@ impl Trainer {
                 }
             }
         }
-        if slept {
-            self.stage = Stage::Gathering; // стойку датчик проспал, и одними приседаниями её не вернуть
-        } else if wrong {
+        self.tries += 1;
+        if wrong && self.tries < TRIES {
+            if slept {
+                self.stage = Stage::Gathering; // стойку датчик проспал, и одними приседаниями её не вернуть
+                return;
+            }
             for fitting in &mut self.fittings {
                 fitting.again();
             }
             self.stage = Stage::Squatting { done: 0, down: false };
-            tell(Event::Say("Не разобрал. Присядь ещё три раза, пониже и ровно."));
-        } else {
-            self.stage = Stage::Idle;
-            tell(Event::Fitted);
+            self.until_us = at_us + SQUAT_US;
+            // в жёстком ботинке голень вперёд не наклонить, а оторвал пятки — наклоняется вместе с ним
+            tell(Event::Say("Не разобрал. Присядь ещё три раза, пониже и ровно. Пятки можно оторвать."));
+            return;
+        }
+        let without = core::array::from_fn(|at| self.worn[at] && self.mounts[at].is_none());
+        self.stage = Stage::Idle;
+        tell(Event::Fitted { without });
+        if without == [false; PLACES] {
             tell(Event::Say("Готово, датчики сидят."));
+        } else {
+            tell(Event::Say("Не все датчики понял, глянь на экран."));
         }
     }
 
