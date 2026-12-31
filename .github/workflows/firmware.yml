@@ -9,6 +9,7 @@ on:
 env:
   SDK: 1.0.1 # как в zephyr/SDK_VERSION
   RENODE: 1.17.1
+  QEMU: 9.2.2-20261109
 
 jobs:
   test:
@@ -24,7 +25,8 @@ jobs:
       - name: Сборщик
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build device-tree-compiler gperf
+          sudo apt-get install -y --no-install-recommends ninja-build device-tree-compiler gperf \
+            libslirp0 libsdl2-2.0-0 libpixman-1-0
           python3 -m venv ~/venv
           ~/venv/bin/pip install west "esptool>=5.0.2"
           echo ~/venv/bin >> "$GITHUB_PATH"
@@ -33,8 +35,8 @@ jobs:
         id: kit
         with:
           path: ~/kit
-          key: kit-${{ env.SDK }}-${{ env.RENODE }}-${{ hashFiles('firmware/west.yml') }}
-      - name: Zephyr, компилятор и эмулятор
+          key: kit-${{ env.SDK }}-${{ env.RENODE }}-${{ env.QEMU }}-${{ hashFiles('firmware/west.yml') }}
+      - name: Zephyr, компилятор и эмуляторы
         if: steps.kit.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/kit/manifest ~/kit/renode "$ZEPHYR_SDK_INSTALL_DIR/gnu"
@@ -51,6 +53,8 @@ jobs:
           done
           curl -fsSL "https://github.com/renode/renode/releases/download/v$RENODE/renode-$RENODE.linux-portable.tar.gz" \
             | tar xz -C renode --strip-components=1
+          curl -fsSL "https://github.com/espressif/qemu/releases/download/esp-develop-$QEMU/qemu-riscv32-softmmu-esp_develop_${QEMU/-/_}-x86_64-linux-gnu.tar.xz" \
+            | tar xJ
       - name: Прошивка
         run: |
           pip install -r ~/kit/zephyr/scripts/requirements-base.txt
@@ -68,6 +72,8 @@ jobs:
         with:
           name: sensorio-esp32c3
           path: build/sensorio-esp32c3.bin
+      - name: Старую грузит ПЗУ чипа
+        run: cd ~/kit && QEMU=~/kit/qemu/bin/qemu-system-riscv32 "$GITHUB_WORKSPACE/firmware/emulator/old.sh" "$GITHUB_WORKSPACE/build/c3"
       - name: Стенд без железа
         run: cd ~/kit && RENODE=~/kit/renode/renode "$GITHUB_WORKSPACE/firmware/emulator/run.sh" "$GITHUB_WORKSPACE/build/stand"
       - uses: actions/upload-artifact@v4

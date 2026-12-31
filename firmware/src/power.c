@@ -37,12 +37,6 @@ static int watch = -1;
 
 static uint16_t millivolts; /* 0 - не знаем */
 
-/* Литий-полимерный под нагрузкой в несколько миллиампер: мВ и сколько осталось, %. */
-static const struct {
-	uint16_t millivolts;
-	uint8_t percent;
-} discharge[] = {{4150, 100}, {3980, 80}, {3850, 60}, {3770, 40}, {3700, 20}, {3600, 8}, {3400, 0}};
-
 static void set(const struct gpio_dt_spec *pin, int value)
 {
 	if (pin->port != NULL) {
@@ -155,21 +149,7 @@ uint16_t power_millivolts(void)
 
 uint8_t power_percent(void)
 {
-	if (millivolts == 0) {
-		return POWER_UNKNOWN;
-	}
-	if (millivolts >= discharge[0].millivolts) {
-		return 100;
-	}
-	for (size_t step = 1; step < ARRAY_SIZE(discharge); step++) {
-		if (millivolts >= discharge[step].millivolts) {
-			int above = millivolts - discharge[step].millivolts;
-			int span = discharge[step - 1].millivolts - discharge[step].millivolts;
-
-			return discharge[step].percent + above * (discharge[step - 1].percent - discharge[step].percent) / span;
-		}
-	}
-	return 0;
+	return sensorio_percent(millivolts);
 }
 
 uint8_t power_state(void)

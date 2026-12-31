@@ -58,19 +58,7 @@ def sections(record: Path) -> Dict[str, Dict[int, List[Row]]]:
         for name, (begin, end) in pieces.items():
             if begin <= int(at) / 1e6 < end:
                 found[name].setdefault(int(place), []).append((int(at) / 1e6 - begin, bytes.fromhex(packet)))
-    for places in found.values():
-        for rows in places.values():
-            in_order(rows)
     return found
-
-
-def in_order(rows: List[Row]) -> None:
-    """В записи пакет может обогнать другой, а Bluetooth их не переставляет: опоздал один - ждут и следующие."""
-    rows.sort(key=lambda row: struct.unpack_from("<I", row[1], 4)[0])
-    latest = 0.0
-    for at, (when, packet) in enumerate(rows):
-        latest = max(latest, when)
-        rows[at] = (latest, packet)
 
 
 class Sensor:
