@@ -87,7 +87,12 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 }
                 return value;
             });
+            machine.SystemBus.SetHookAfterPeripheralRead<uint>(clock, (value, offset) =>
+                offset == UsbStatus ? (OnCharger ? 1u : 0u) : value);
         }
+
+        // Воткнут ли датчик в USB.
+        public bool OnCharger { get; set; }
 
         // Процессор снимает с паузы макрос reset в run.resc: сперва ему надо сказать, где прошивка.
         public void Reset()
@@ -128,6 +133,7 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         }
 
         private const long SystemOff = 0x500;
+        private const long UsbStatus = 0x438;
         private const ulong PinSettings = 0x50000700;
         private const uint SenseHigh = 2;
 

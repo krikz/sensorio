@@ -1,5 +1,5 @@
 # Датчик и «телефон» в одном эфире. Пути - переменными, их даёт run.sh.
-# К $asleep датчик уже спит: его толкают, а ещё через пять секунд датчик движения зависает.
+# К $asleep датчик уже спит: его ставят на зарядку и толкают, а ещё через пять секунд датчик движения зависает.
 $asleep ?= "72"
 $rest ?= "17"
 # есть ли провод INT1
@@ -33,8 +33,6 @@ sysbus.nvmc Litter 0xEC000 0x8000
 sysbus WriteDoubleWord 0x10001200 18
 sysbus WriteDoubleWord 0x10001204 18
 sysbus WriteDoubleWord 0x1000120C 0xFFFFFFFE
-# на аккумуляторе, а не на зарядке
-sysbus SetHookAfterPeripheralRead sysbus.clock "if offset == 0x438: value = 0"
 sysbus.gpio0.off Watch
 # после сброса чип начинает с той же прошивки (загрузчика на стенде нет), а память настроек остаётся, какой была
 macro reset
@@ -55,6 +53,9 @@ cpu VectorTableOffset `sysbus GetSymbolAddress "_vector_table"`
 emulation SetGlobalQuantum "0.00001"
 emulation RunFor $asleep
 mach set "sensor"
+# от USB чип видит вместо аккумулятора 4,6 В
+sysbus.gpio0.off OnCharger true
+sysbus.saadc Millivolts 4600
 sysbus.twi0.lsm Knock
 emulation RunFor "5"
 sysbus.twi0.lsm Freeze

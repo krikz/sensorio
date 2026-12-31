@@ -21,7 +21,8 @@ from typing import Dict, List, NamedTuple, Sequence, Tuple
 TICKS = 32768
 STEP = 328       # между положениями в пакете, 1/32768 с
 SIZE = 42
-CLIPPED, SETTLING, NO_WIRE = 0x04, 0x08, 0x40
+CHARGING, CLIPPED, SETTLING, NO_WIRE = 0x01, 0x04, 0x08, 0x40
+UNKNOWN = 255    # заряд в объявлении, когда его не измерить
 GYRO_UNIT = 0.07 * math.pi / 180
 ACCEL_UNIT = 0.000488 * 9.80665
 REST_S = 20      # emulator.conf: через столько после последнего движения датчик выключается
@@ -197,10 +198,12 @@ def main() -> int:
         motion = [[float(cell) for cell in row] for row in csv.reader(source) if not row[0].startswith("#")]
     haste = float((re.findall(r"спешка ([\d.]+)", renode) or ["1"])[-1])
 
-    seen = visits(phone)
+    seen, seen_volts = visits(phone), 0
     check(len(seen) == VISITS, f"телефон подключился {len(seen)} раза (надо {VISITS})")
-    told = {int(line.split()[2]) for line in phone if line.startswith("A ")}
-    check(told == {0 if wired else NO_WIRE}, f"состояние в объявлении {told}: провод INT1 {'на месте' if wired else 'не дошёл'}")
+    told = [tuple(map(int, line.split()[1:3])) for line in phone if line.startswith("A ")]
+    # проснулся уже на зарядке - заряда не знает; а не засыпал - телефон пришёл в третий раз ещё до неё
+    expected = [(66, 0), (66, 0), (UNKNOWN, CHARGING)] if wired else [(66, NO_WIRE)] * 3
+    check(told == expected, f"в объявлениях заряд и состояние {told}")
     for number, visit in enumerate(seen[:VISITS]):
         who = f"подключение {number + 1}"
         packets = [packet(heard, body) for heard, body in visit["M"] if len(body) == SIZE]
@@ -210,13 +213,16 @@ def main() -> int:
         if number == 0:
             calm = next((at for at, item in enumerate(packets) if not item.state & SETTLING), len(packets))
             check(calm * 0.04 < 5, f"{who}: ноль гироскопа найден и подтверждён через {calm * 0.04:.1f} с")
-            check(3000 < packets[-1].millivolts < 4500, f"{who}: аккумулятор {packets[-1].millivolts} мВ")
+            seen_volts = packets[-1].millivolts
+            check(3000 < seen_volts < 4500, f"{who}: аккумулятор {seen_volts} мВ")
         if number < 2:
             # во второй раз покоя не было: верно сразу - значит, ноль он помнит
             trusted = calm if number == 0 else 25
             check_radio(who, packets)
             check_motion(who, packets, [raw_packet(body) for _, body in visit["R"]], motion, haste, trusted)
             continue
+        check(bool(packets[-1].state & CHARGING) and packets[-1].millivolts == (0 if wired else seen_volts),
+              f"{who}: на зарядке заряд не выдумывает, {packets[-1].millivolts} мВ")
         pieces = split_by_silence(packets)
         for piece, when in zip(pieces, ("до зависания", "после зависания")):
             check_radio(f"{who}, {when}", piece)

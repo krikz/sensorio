@@ -69,7 +69,7 @@ BT_GATT_SERVICE_DEFINE(sensorio, BT_GATT_PRIMARY_SERVICE(&uuid_service),
 #define RAW_ATTRIBUTE (&sensorio.attrs[4])
 
 /* В объявлении - имя службы и заряд: приложение покажет его в списке, ещё не подключаясь. */
-static uint8_t maker_data[] = {0xff, 0xff, 0, 0}; /* 0xffff - «без номера производителя»; заряд в %, состояние */
+static uint8_t maker_data[] = {0xff, 0xff, 0, 0}; /* 0xffff - «без номера производителя»; заряд в % или 255, состояние */
 
 static const struct bt_data advertisement[] = {
 	BT_DATA_BYTES(BT_DATA_FLAGS, BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR),

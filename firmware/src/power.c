@@ -27,7 +27,7 @@ static const struct adc_dt_spec battery = ADC_DT_SPEC_GET(USER);
 static const struct device *const watchdog = DEVICE_DT_GET(DT_ALIAS(watchdog0));
 static int watch = -1;
 
-static uint16_t millivolts;
+static uint16_t millivolts; /* 0 - ещё не знаем */
 
 /* Литий-полимерный под нагрузкой в несколько миллиампер: мВ и сколько осталось, %. */
 static const struct {
@@ -83,12 +83,20 @@ void power_alive(void)
 	}
 }
 
+static bool charging(void)
+{
+	return (nrf_power_usbregstatus_get(NRF_POWER) & NRF_POWER_USBREGSTATUS_VBUSDETECT_MASK) != 0;
+}
+
 void power_measure(void)
 {
 	int16_t sample = 0;
 	int32_t value;
 	struct adc_sequence sequence = {.buffer = &sample, .buffer_size = sizeof(sample)};
 
+	if (charging()) {
+		return; /* от USB на VDDH приходит его напряжение, а не аккумулятора: помним прежнее */
+	}
 	if (adc_sequence_init_dt(&battery, &sequence) != 0 || adc_read_dt(&battery, &sequence) != 0) {
 		return;
 	}
@@ -105,6 +113,9 @@ uint16_t power_millivolts(void)
 
 uint8_t power_percent(void)
 {
+	if (millivolts == 0) {
+		return POWER_UNKNOWN;
+	}
 	if (millivolts >= discharge[0].millivolts) {
 		return 100;
 	}
@@ -121,14 +132,10 @@ uint8_t power_percent(void)
 
 uint8_t power_state(void)
 {
-	uint8_t state = 0;
-
-	if ((nrf_power_usbregstatus_get(NRF_POWER) & NRF_POWER_USBREGSTATUS_VBUSDETECT_MASK) != 0) {
-		state |= SENSORIO_CHARGING;
-	} else if (power_percent() < LOW_PERCENT) {
-		state |= SENSORIO_LOW;
+	if (charging()) {
+		return SENSORIO_CHARGING;
 	}
-	return state;
+	return power_percent() < LOW_PERCENT ? SENSORIO_LOW : 0;
 }
 
 void power_push(uint16_t milliseconds)
