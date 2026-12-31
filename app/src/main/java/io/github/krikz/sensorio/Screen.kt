@@ -93,7 +93,12 @@ private fun Ready(now: State, hands: Hands) {
     if (now.sport == Sport.Board) {
         Named("Впереди") { Choice(listOf(true, false), now.leftFront, { if (it) "левая" else "правая" }, hands.front) }
     }
-    Named("Телефон") { Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket) }
+    if (now.sport == Sport.Squat) {
+        val pocket = if (now.pocket == Pocket.Hands) Pocket.Hands else Pocket.Hip
+        Named("Телефон") { Choice(listOf(Pocket.Hip, Pocket.Hands), pocket, { it.title }, hands.pocket) }
+    } else {
+        Named("Телефон") { Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket) }
+    }
     Sensors(now, hands)
 }
 
@@ -107,7 +112,10 @@ private fun Sensors(now: State, hands: Hands) {
             else -> "Найти датчики"
         }
         Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.search(!now.searching) }.padding(vertical = 6.dp))
-        if (now.worn.isEmpty()) Words("Датчиков нет — повороты посчитает и сам телефон.", Mist, 15.sp)
+        if (now.worn.isEmpty()) {
+            val alone = if (now.sport == Sport.Squat) "приседания" else "повороты"
+            Words("Датчиков нет — $alone посчитает и сам телефон.", Mist, 15.sp)
+        }
     }
 }
 
@@ -164,8 +172,9 @@ private fun Going(now: State) {
     }
     when {
         now.stage == Stage.Fitting -> Unit
-        now.sport == Sport.Squat -> Words("Приседаний: ${now.reps}", Snow, 26.sp)
-        else -> Rhythm(now.turns)
+        now.sport == Sport.Squat -> Words("${now.reps}", Snow, 120.sp, Modifier.fillMaxWidth(), FontWeight.Bold, TextAlign.Center)
+        now.turns.isNotEmpty() -> Rhythm(now.turns)
+        now.report == null -> Words("Поворотов пока нет. Убери телефон в карман и поезжай.", Mist, 16.sp)
     }
     now.report?.let { Summary(it) }
 }
@@ -173,10 +182,6 @@ private fun Going(now: State) {
 /** Повороты, последний сверху: сколько длился каждый. Ровный ритм — полоски одной длины. */
 @Composable
 private fun Rhythm(turns: List<TurnRow>) {
-    if (turns.isEmpty()) {
-        Words("Поворотов пока нет. Убери телефон в карман и поезжай.", Mist, 16.sp)
-        return
-    }
     val longest = turns.maxOf { it.seconds }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         turns.asReversed().forEach { turn ->

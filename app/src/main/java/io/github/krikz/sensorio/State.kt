@@ -17,8 +17,8 @@ enum class Place(val title: String) {
 }
 
 /** Где лежит телефон. */
-enum class Pocket(val title: String, val place: Place?) {
-    Chest("на груди", Place.Chest), Hip("в штанах", Place.Pelvis), Hands("не в кармане", null)
+enum class Pocket(val title: String) {
+    Chest("на груди"), Hip("в штанах"), Hands("не в кармане")
 }
 
 enum class Stage { Idle, Fitting, Going }
@@ -56,4 +56,13 @@ data class State(
     val report: Report? = null,
     val trouble: String? = null,
     val record: String? = null,
-)
+) {
+    /** Какая часть тела — телефон: приседают с ним в кармане штанов, и это бедро; повороты видны и по тазу. */
+    val phone: Place?
+        get() = when {
+            pocket == Pocket.Hands -> null
+            sport == Sport.Squat -> Place.RightThigh
+            pocket == Pocket.Hip -> Place.Pelvis
+            else -> Place.Chest
+        }
+}

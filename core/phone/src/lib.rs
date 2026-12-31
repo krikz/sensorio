@@ -97,7 +97,7 @@ impl Phone {
     /// Итог спуска, который ещё не кончился: нажали «стоп».
     pub fn sum_up(&self) -> Option<String> {
         let run = self.trainer.summary();
-        (run.turns() > 0).then(|| told::json(&Event::Run(run), self.sport, self.front))
+        (run.turns() + run.reps > 0).then(|| told::json(&Event::Run(run), self.sport, self.front))
     }
 
     /// Поза для рисунка, °: голень, бедро — левые и правые, таз, грудь, поворот тела в секунду; не видно — NaN.
@@ -162,6 +162,50 @@ mod tests {
         let said = runs[0]["say"].as_str().unwrap();
         println!("{said}");
         assert!(said.starts_with("Двенадцать поворотов."), "{said}");
+    }
+
+    /// Телефон в кармане штанов: минуту лежал на столе, лёг в карман, человек присел шесть раз — два из них мелко.
+    #[test]
+    fn a_phone_in_the_trousers_counts_squats() {
+        let mut phone = Phone::new(Sport::Squat, Side::Left);
+        phone.trainer().go();
+        // угол бедра от стойки в каждую секунду; до двадцатой телефон на столе и в руках
+        let thigh = |second: f32| -> f32 {
+            if second < 20.0 {
+                return -90.0 * ((20.0 - second) / 1.5).clamp(0.0, 1.0); // лежит плашмя, потом его кладут в карман
+            }
+            let into = second - 26.0;
+            if !(0.0..18.0).contains(&into) {
+                return 0.0;
+            }
+            let depth = if (into / 3.0) as u32 % 3 == 2 { 62.0 } else { 95.0 };
+            depth * (0.5 - 0.5 * (into / 3.0 * std::f32::consts::TAU).cos())
+        };
+        let (mut said, mut counts) = (Vec::new(), Vec::new());
+        for step in 0..50 * 50 {
+            let second = step as f32 / 50.0;
+            let at_us = 3_000_000 + i64::from(step) * 20_000;
+            // в кармане телефон торчком, верх — его ось y, а бедро качает его вокруг оси x
+            let (now, soon) = (thigh(second).to_radians(), thigh(second + 0.02).to_radians());
+            let gyro = [(soon - now) / 0.02, 0.0, 0.0];
+            let accel = [0.0, G * now.cos(), -G * now.sin()];
+            phone.moved(Place::RightThigh, at_us, gyro, accel);
+            if step % 5 == 0 {
+                for line in phone.run(at_us) {
+                    let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if event["is"] == "rep" {
+                        counts.push(event["count"].as_u64().unwrap());
+                    }
+                    said.push((second, event["say"].as_str().unwrap_or("").to_owned()));
+                }
+            }
+        }
+        println!("{said:?}");
+        assert_eq!(counts, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(said[0].1, "Можно приседать.");
+        assert!((21.0..26.0).contains(&said[0].0), "{said:?}");
+        let summary: serde_json::Value = serde_json::from_str(&phone.sum_up().unwrap()).unwrap();
+        assert_eq!(summary["say"], "Шесть приседаний. До низа — 4 из 6.");
     }
 
     #[test]

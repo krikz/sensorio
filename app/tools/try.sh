@@ -4,6 +4,20 @@ set -euo pipefail
 name=io.github.krikz.sensorio
 mkdir -p screens
 shot() { adb exec-out screencap -p > "screens/$1.png"; }
+# экран словами — в screens/$1.xml
+words() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null
+  adb pull -q /sdcard/ui.xml "screens/$1.xml"
+}
+# нажать на слово $1; второе — сколько держать, мс
+press() {
+  words now
+  local bounds left top right bottom x y
+  bounds=$(grep -o "text=\"$1\"[^>]*bounds=\"[^\"]*\"" screens/now.xml | head -1 | grep -o '\[[0-9,]*\]' | tr -d '[]' | tr '\n' ',')
+  IFS=, read -r left top right bottom _ <<< "$bounds"
+  x=$(((left + right) / 2)) y=$(((top + bottom) / 2))
+  adb shell input swipe $x $y $x $y "${2:-60}"
+}
 adb install -r sensorio.apk
 adb logcat -c
 adb shell am start -W -n $name/.MainActivity
@@ -23,8 +37,7 @@ sleep 24
 shot 6-summary
 adb logcat -d > screens/log.txt
 grep -E "FATAL EXCEPTION|UnsatisfiedLink" screens/log.txt && exit 1
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null
-adb pull -q /sdcard/ui.xml screens/ui.xml
+words ui
 grep -q "поворот" screens/ui.xml
 grep -q "колени на пятках: " screens/ui.xml
 # и сам телефон — датчик: у эмулятора гироскоп есть
@@ -33,11 +46,7 @@ adb shell input keyevent KEYCODE_HOME
 adb shell am force-stop $name
 adb shell am start -W -n $name/.MainActivity
 sleep 3
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null
-adb pull -q /sdcard/ui.xml screens/ready.xml
-bounds=$(grep -o 'text="Поехали"[^>]*bounds="[^"]*"' screens/ready.xml | grep -o '\[[0-9,]*\]' | tr -d '[]' | tr '\n' ',')
-IFS=, read -r left top right bottom _ <<< "$bounds"
-adb shell input tap $(((left + right) / 2)) $(((top + bottom) / 2))
+press Поехали
 sleep 5
 shot 7-going
 adb shell dumpsys activity services $name | grep -q "isForeground=true"
@@ -58,8 +67,36 @@ sleep 2
 shot 8-pocket
 adb logcat -d > screens/log-going.txt
 if grep -E "FATAL EXCEPTION" screens/log-going.txt; then exit 1; fi
-adb shell uiautomator dump /sdcard/ui.xml >/dev/null
-adb pull -q /sdcard/ui.xml screens/pocket.xml
+words pocket
 grep -o 'text="[^"]*поворот[^"]*"' screens/pocket.xml
 grep -q "Восемь поворотов" screens/pocket.xml
-echo "примерка, пример, итог и карман — живы"
+# приседания: телефон в кармане штанов, бедро за секунду ложится и за секунду встаёт — четыре раза
+press Стоп 900
+sleep 2
+press Присед
+press Поехали
+sleep 7
+for _ in 1 2 3 4; do
+  adb emu sensor set gyroscope 1.57:0:0
+  adb emu sensor set acceleration 0:6.9:-6.9
+  sleep 1
+  adb emu sensor set gyroscope 0:0:0
+  adb emu sensor set acceleration 0:0:-9.81
+  sleep 0.5
+  adb emu sensor set gyroscope -1.57:0:0
+  adb emu sensor set acceleration 0:6.9:-6.9
+  sleep 1
+  adb emu sensor set gyroscope 0:0:0
+  adb emu sensor set acceleration 0:9.81:0
+  sleep 1
+done
+shot 9-squats
+press Стоп 900
+sleep 2
+shot 10-set
+words squats
+grep -o 'text="[^"]*приседани[^"]*"' screens/squats.xml
+grep -q "Четыре приседания" screens/squats.xml
+adb logcat -d > screens/log-squats.txt
+if grep -E "FATAL EXCEPTION" screens/log-squats.txt; then exit 1; fi
+echo "примерка, пример, итог, карман и приседания — живы"
