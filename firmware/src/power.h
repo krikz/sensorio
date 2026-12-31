@@ -24,6 +24,12 @@ uint8_t power_state(void);
 /* Толкнуть моторчиком, не дольше секунды. */
 void power_push(uint16_t milliseconds);
 
+/*
+ * Перезапуститься загрузчиком: плата покажет компьютеру диск для новой прошивки. Только пока воткнута в USB, иначе -EPERM.
+ * Плата без такого загрузчика - -ENOTSUP.
+ */
+int power_update(void);
+
 /* Мигнуть столько раз. */
 void power_blink(uint8_t times);
 

@@ -3,6 +3,7 @@
  *   …01a1  поза, уведомления
  *   …01a2  сырые отсчёты, уведомления
  *   …01a3  толчок в ногу, запись без ответа: uint16, миллисекунд
+ *   …01a4  «UF2» - стать диском для новой прошивки, запись; только на зарядке
  * Кроме неё - стандартные «батарея» и «об устройстве». В объявлении - адрес службы: по нему телефон ищет датчик и с
  * погашенным экраном.
  */
@@ -29,6 +30,7 @@ static const struct bt_uuid_128 uuid_service = BT_UUID_INIT_128(UUID(0xa0));
 static const struct bt_uuid_128 uuid_pose = BT_UUID_INIT_128(UUID(0xa1));
 static const struct bt_uuid_128 uuid_raw = BT_UUID_INIT_128(UUID(0xa2));
 static const struct bt_uuid_128 uuid_push = BT_UUID_INIT_128(UUID(0xa3));
+static const struct bt_uuid_128 uuid_update = BT_UUID_INIT_128(UUID(0xa4));
 
 static struct bt_conn *phone;
 static atomic_t pose_wanted, raw_wanted;
@@ -57,13 +59,25 @@ static ssize_t push_written(struct bt_conn *conn, const struct bt_gatt_attr *att
 	return length;
 }
 
+/* Корпус заклеен, до кнопки сброса не достать - загрузчик зовёт телефон. Слово целиком, чтобы не позвать случайно. */
+static ssize_t update_written(struct bt_conn *conn, const struct bt_gatt_attr *attr, const void *buffer, uint16_t length,
+			      uint16_t offset, uint8_t flags)
+{
+	if (offset != 0 || length != 3 || memcmp(buffer, "UF2", 3) != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+	}
+	return power_update() == 0 ? length : BT_GATT_ERR(BT_ATT_ERR_WRITE_REQ_REJECTED);
+}
+
 BT_GATT_SERVICE_DEFINE(sensorio, BT_GATT_PRIMARY_SERVICE(&uuid_service),
 		       BT_GATT_CHARACTERISTIC(&uuid_pose.uuid, BT_GATT_CHRC_NOTIFY, BT_GATT_PERM_NONE, NULL, NULL, NULL),
 		       BT_GATT_CCC(pose_subscribed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
 		       BT_GATT_CHARACTERISTIC(&uuid_raw.uuid, BT_GATT_CHRC_NOTIFY, BT_GATT_PERM_NONE, NULL, NULL, NULL),
 		       BT_GATT_CCC(raw_subscribed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE),
 		       BT_GATT_CHARACTERISTIC(&uuid_push.uuid, BT_GATT_CHRC_WRITE_WITHOUT_RESP, BT_GATT_PERM_WRITE, NULL,
-					      push_written, NULL), );
+					      push_written, NULL),
+		       BT_GATT_CHARACTERISTIC(&uuid_update.uuid, BT_GATT_CHRC_WRITE, BT_GATT_PERM_WRITE, NULL, update_written,
+					      NULL), );
 
 #define POSE_ATTRIBUTE (&sensorio.attrs[1])
 #define RAW_ATTRIBUTE (&sensorio.attrs[4])

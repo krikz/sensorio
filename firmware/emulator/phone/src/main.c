@@ -6,6 +6,7 @@
  *   M <время телефона> <hex>     пакет позы
  *   R <время телефона> <hex>     сырые отсчёты
  *   T <мс>                       попросил толкнуть
+ *   B <код>                      попросил загрузчик, и вот ответ: 0 - будет, иначе ошибка ATT
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -25,13 +26,15 @@ static const struct bt_uuid_128 uuid_service = BT_UUID_INIT_128(UUID(0xa0));
 static const struct bt_uuid_128 uuid_pose = BT_UUID_INIT_128(UUID(0xa1));
 static const struct bt_uuid_128 uuid_raw = BT_UUID_INIT_128(UUID(0xa2));
 static const struct bt_uuid_128 uuid_push = BT_UUID_INIT_128(UUID(0xa3));
+static const struct bt_uuid_128 uuid_update = BT_UUID_INIT_128(UUID(0xa4));
 
 static struct bt_conn *sensor;
-static uint16_t pose_handle, raw_handle, push_handle, end_handle;
+static uint16_t pose_handle, raw_handle, push_handle, update_handle, end_handle;
 static struct bt_gatt_subscribe_params pose, raw;
 static struct bt_gatt_discover_params discovery, find_pose_ccc, find_raw_ccc;
 static struct bt_gatt_exchange_params mtu;
 static K_SEM_DEFINE(found_all, 0, 1);
+static K_SEM_DEFINE(answered, 0, 1);
 static K_SEM_DEFINE(gone, 0, 1);
 
 /* Печатают две нити: строка должна лечь целиком. */
@@ -80,6 +83,8 @@ static uint8_t discovered(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 		raw_handle = characteristic->value_handle;
 	} else if (bt_uuid_cmp(characteristic->uuid, &uuid_push.uuid) == 0) {
 		push_handle = characteristic->value_handle;
+	} else if (bt_uuid_cmp(characteristic->uuid, &uuid_update.uuid) == 0) {
+		update_handle = characteristic->value_handle;
 	}
 	end_handle = attr->handle + 2;
 	return BT_GATT_ITER_CONTINUE;
@@ -174,7 +179,26 @@ static void push(uint16_t milliseconds)
 	(void)bt_gatt_write_without_response(sensor, push_handle, command, sizeof(command), false);
 }
 
-/* Подключились: слушать позу, потом три секунды ещё и сырые, толкнуть и уйти. */
+static void update_answered(struct bt_conn *conn, uint8_t error, struct bt_gatt_write_params *params)
+{
+	say("B %u\n", error);
+	k_sem_give(&answered);
+}
+
+static void ask_update(const char *word)
+{
+	static struct bt_gatt_write_params request;
+
+	request.func = update_answered;
+	request.handle = update_handle;
+	request.data = word;
+	request.length = strlen(word);
+	if (bt_gatt_write(sensor, &request) == 0) {
+		(void)k_sem_take(&answered, K_SECONDS(5));
+	}
+}
+
+/* Подключились: слушать позу, потом три секунды ещё и сырые, толкнуть, попросить загрузчик и уйти. */
 static void visit(int seconds)
 {
 	k_sem_take(&found_all, K_FOREVER);
@@ -187,6 +211,8 @@ static void visit(int seconds)
 	k_sleep(K_SECONDS(1));
 	push(5000); /* дольше секунды датчик толкать не станет */
 	k_sleep(K_SECONDS(2));
+	ask_update("UF3"); /* не то слово */
+	ask_update("UF2"); /* то самое, но послушается, только если воткнут в USB */
 	(void)bt_conn_disconnect(sensor, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 	k_sem_take(&gone, K_FOREVER);
 }

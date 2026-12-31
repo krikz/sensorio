@@ -1,3 +1,5 @@
+#include <errno.h>
+
 #if defined(CONFIG_SOC_SERIES_NRF52)
 #include <hal/nrf_power.h>
 #endif
@@ -8,6 +10,7 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/poweroff.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/sys/util.h>
 
 #include <sensorio.h>
@@ -187,6 +190,33 @@ void power_blink(uint8_t times)
 	atomic_set(&blinks, 2 * times - 1);
 	k_work_reschedule(&blink_work, K_NO_WAIT);
 }
+
+#if defined(CONFIG_SOC_SERIES_NRF52)
+/* Слово загрузчику Adafruit, оно переживает сброс: показать диск. Не дождётся USB - через три секунды запустит прошивку снова. */
+#define SHOW_DISK 0x57
+
+static void to_loader(struct k_work *work)
+{
+	nrf_power_gpregret_set(NRF_POWER, 0, SHOW_DISK);
+	sys_reboot(SYS_REBOOT_WARM);
+}
+
+static K_WORK_DELAYABLE_DEFINE(to_loader_work, to_loader);
+
+int power_update(void)
+{
+	if (!charging()) {
+		return -EPERM;
+	}
+	k_work_schedule(&to_loader_work, K_MSEC(300)); /* ответ телефону ещё должен уйти */
+	return 0;
+}
+#else
+int power_update(void)
+{
+	return -ENOTSUP;
+}
+#endif
 
 void power_off(void)
 {
