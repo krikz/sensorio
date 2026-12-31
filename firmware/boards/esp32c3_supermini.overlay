@@ -1,0 +1,23 @@
+/*
+ * Старый датчик: ESP32-C3 SuperMini и модуль GY-LSM6DS3 на четырёх проводах - питание, «земля», SDA, SCL (docs/esp32-c3.md).
+ * INT1 и аккумулятор не выведены, моторчика нет, а светодиод платы сидит на том же GPIO8, что и SDA, - им не мигнуть.
+ */
+/ {
+	aliases {
+		/delete-property/ led0;
+	};
+};
+
+&i2c0 {
+	clock-frequency = <I2C_BITRATE_FAST>;
+};
+
+&i2c0_default {
+	group1 {
+		pinmux = <I2C0_SDA_GPIO8>, <I2C0_SCL_GPIO9>;
+	};
+};
+
+&wifi {
+	status = "disabled";
+};

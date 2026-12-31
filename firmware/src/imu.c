@@ -3,7 +3,8 @@
  *
  * Отсчёты копит сам датчик, в своей очереди. Накопилось IMU_BATCH - он поднимает INT1, чип просыпается и забирает пачку
  * одним чтением. Время отсчётов - по часам чипа: фронт INT1 приходит с последним отсчётом пачки, его дрожание сглажено.
- * Не дошёл провод INT1 - чип сам спрашивает очередь каждые полмиллисекунды: точности хватает, а батарея садится быстрее.
+ * Нет INT1 (на плате не выведен или провод не дошёл) - чип сам спрашивает очередь каждые полмиллисекунды: точности хватает,
+ * а батарея садится быстрее.
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -55,10 +56,11 @@ LOG_MODULE_REGISTER(imu, LOG_LEVEL_INF);
 
 #define USER DT_PATH(zephyr_user)
 
-static const struct gpio_dt_spec power = GPIO_DT_SPEC_GET(USER, imu_power_gpios);
-static const struct gpio_dt_spec ground = GPIO_DT_SPEC_GET(USER, imu_ground_gpios);
-static const struct gpio_dt_spec select = GPIO_DT_SPEC_GET(USER, imu_cs_gpios);
-static const struct gpio_dt_spec ready = GPIO_DT_SPEC_GET(USER, imu_int_gpios);
+/* Не описан вывод в накладке платы - port у него NULL. */
+static const struct gpio_dt_spec power = GPIO_DT_SPEC_GET_OR(USER, imu_power_gpios, {0});
+static const struct gpio_dt_spec ground = GPIO_DT_SPEC_GET_OR(USER, imu_ground_gpios, {0});
+static const struct gpio_dt_spec select = GPIO_DT_SPEC_GET_OR(USER, imu_cs_gpios, {0});
+static const struct gpio_dt_spec ready = GPIO_DT_SPEC_GET_OR(USER, imu_int_gpios, {0});
 static struct i2c_dt_spec bus = {.bus = DEVICE_DT_GET(DT_NODELABEL(i2c0))};
 
 static struct gpio_callback ready_callback;
@@ -66,12 +68,33 @@ static bool hooked, wired;
 static K_SEM_DEFINE(ready_seen, 0, 1);
 static atomic_t edge_time; /* тики на фронте INT1; 0 - фронта с прошлого чтения не было */
 
-/* Часы отсчётов, в 1/256 тика: 32768 тиков в секунде. */
-#define PERIOD_NOMINAL (CONFIG_SYS_CLOCK_TICKS_PER_SEC * 256 / 208)
+/* Часы отсчётов, в 1/256 тика. */
+#define TICKS 32768 /* в секунде */
+#define PERIOD_NOMINAL (TICKS * 256 / 208)
 #define RATE_BATCHES 11 /* по стольким пачкам меряется частота */
 static int64_t last_sample; /* последний отсчёт прошлой пачки; 0 - часы ещё не поставлены */
 static int64_t last_edge;   /* когда набралась прошлая пачка, в целых тиках; 0 - этот миг не застали */
 static int32_t period = PERIOD_NOMINAL;
+
+static int64_t ticks_now(void)
+{
+#if CONFIG_SYS_CLOCK_TICKS_PER_SEC == TICKS
+	return k_uptime_ticks();
+#else
+	return (int64_t)(k_cycle_get_64() * TICKS / sys_clock_hw_cycles_per_sec());
+#endif
+}
+
+static int set_up(const struct gpio_dt_spec *pin, gpio_flags_t flags)
+{
+	return pin->port != NULL ? gpio_pin_configure_dt(pin, flags) : 0;
+}
+
+/* Что INT1 делает с чипом: ничего, прерывает или будит. */
+static int listen_ready(gpio_flags_t flags)
+{
+	return ready.port != NULL ? gpio_pin_interrupt_configure_dt(&ready, flags) : 0;
+}
 
 static int put(uint8_t reg, uint8_t value)
 {
@@ -93,7 +116,7 @@ static int put_all(const uint8_t (*pairs)[2], size_t count)
 
 static void on_ready(const struct device *port, struct gpio_callback *callback, uint32_t pins)
 {
-	uint32_t now = (uint32_t)k_uptime_ticks();
+	uint32_t now = (uint32_t)ticks_now();
 
 	atomic_set(&edge_time, now != 0 ? (atomic_val_t)now : 1);
 	k_sem_give(&ready_seen);
@@ -111,14 +134,18 @@ static int reset(void)
 static int power_cycle(void)
 {
 	/* CS тоже вниз: через его подтяжку модуль подпитывался бы и не выключился. */
-	int rc = gpio_pin_configure_dt(&power, GPIO_OUTPUT_INACTIVE);
+	int rc = set_up(&power, GPIO_OUTPUT_INACTIVE);
 
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&select, GPIO_OUTPUT_INACTIVE);
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&ground, GPIO_OUTPUT_INACTIVE);
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&ready, GPIO_INPUT);
-	k_msleep(100);
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&select, GPIO_INPUT); /* подтянут вверх: разговор по I2C */
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&power, GPIO_OUTPUT_ACTIVE);
+	rc = rc != 0 ? rc : set_up(&select, GPIO_OUTPUT_INACTIVE);
+	rc = rc != 0 ? rc : set_up(&ground, GPIO_OUTPUT_INACTIVE);
+	rc = rc != 0 ? rc : set_up(&ready, GPIO_INPUT);
+	if (power.port == NULL) {
+		(void)i2c_recover_bus(bus.bus); /* питание не снять - хотя бы вытолкать недосказанный байт */
+	} else {
+		k_msleep(100);
+	}
+	rc = rc != 0 ? rc : set_up(&select, GPIO_INPUT); /* подтянут вверх: разговор по I2C */
+	rc = rc != 0 ? rc : set_up(&power, GPIO_OUTPUT_ACTIVE);
 	k_msleep(35); /* датчик просыпается до 35 мс */
 	return rc;
 }
@@ -128,6 +155,9 @@ static bool find_wire(void)
 {
 	bool up, down;
 
+	if (ready.port == NULL) {
+		return false;
+	}
 	(void)put(CTRL3_C, CTRL3_C_NORMAL | CTRL3_C_INT_LOW);
 	k_msleep(1);
 	up = gpio_pin_get_dt(&ready) == 1;
@@ -158,20 +188,26 @@ int imu_init(void)
 		LOG_ERR("датчик не отвечает, WHO_AM_I=0x%02x", who);
 		return rc;
 	}
-	if (!hooked) {
+	if (!hooked && ready.port != NULL) {
 		gpio_init_callback(&ready_callback, on_ready, BIT(ready.pin));
 		rc = gpio_add_callback(ready.port, &ready_callback);
 		hooked = rc == 0;
 	}
 	rc = rc != 0 ? rc : reset();
 	wired = rc == 0 && find_wire();
-	LOG_INF("датчик 0x%02x по адресу 0x%02x, провод INT1 %s", who, bus.addr, wired ? "на месте" : "не дошёл");
+	LOG_INF("датчик 0x%02x по адресу 0x%02x, INT1 %s", who, bus.addr,
+		wired ? "на месте" : imu_wire_lost() ? "не дошёл" : "не выведен");
 	return rc;
 }
 
-bool imu_wired(void)
+bool imu_wakes(void)
 {
 	return wired;
+}
+
+bool imu_wire_lost(void)
+{
+	return ready.port != NULL && !wired;
 }
 
 /* Настоящий шаг датчика - между двумя застигнутыми фронтами: по одному шагу он виден с ошибкой в процент, по 88 - в сотую. */
@@ -212,7 +248,7 @@ static int measure_rate(void)
 
 float imu_rate(void)
 {
-	return 256.0f * CONFIG_SYS_CLOCK_TICKS_PER_SEC / (float)period;
+	return 256.0f * TICKS / (float)period;
 }
 
 int imu_stream(void)
@@ -232,7 +268,7 @@ int imu_stream(void)
 	period = PERIOD_NOMINAL;
 	k_sem_reset(&ready_seen);
 	atomic_set(&edge_time, 0);
-	rc = rc != 0 ? rc : gpio_pin_interrupt_configure_dt(&ready, wired ? GPIO_INT_EDGE_TO_ACTIVE : GPIO_INT_DISABLE);
+	rc = rc != 0 ? rc : listen_ready(wired ? GPIO_INT_EDGE_TO_ACTIVE : GPIO_INT_DISABLE);
 	rc = rc != 0 ? rc : put_all(setup, ARRAY_SIZE(setup));
 	return rc != 0 ? rc : measure_rate();
 }
@@ -254,7 +290,7 @@ static int restart_queue(void)
 static void tell_time(struct imu_batch *batch, uint32_t edge)
 {
 	int64_t expected = last_sample + (int64_t)IMU_BATCH * period;
-	int64_t now = (int64_t)k_uptime_ticks();
+	int64_t now = ticks_now();
 
 	last_edge = edge != 0 ? now - (int64_t)((uint32_t)now - edge) : 0;
 	if (last_sample == 0) {
@@ -324,7 +360,7 @@ static int wait_batch(uint32_t *edge, k_timeout_t wait)
 			return level;
 		}
 		k_sleep(K_USEC(500));
-		now = (uint32_t)k_uptime_ticks();
+		now = (uint32_t)ticks_now();
 	}
 }
 
@@ -361,7 +397,7 @@ int imu_watch(void)
 		{CTRL2_G, 0x00},      /* гироскоп выключен: он ест почти всё */
 		{CTRL1_XL, ODR_26},
 	};
-	int rc = gpio_pin_interrupt_configure_dt(&ready, GPIO_INT_DISABLE);
+	int rc = listen_ready(GPIO_INT_DISABLE);
 
 	rc = rc != 0 ? rc : reset();
 	rc = rc != 0 ? rc : put_all(setup, ARRAY_SIZE(setup));
@@ -379,7 +415,7 @@ bool imu_moved(void)
 	return i2c_reg_read_byte_dt(&bus, WAKE_UP_SRC, &source) == 0 && (source & 0x08) != 0;
 }
 
-int imu_wakes_chip(void)
+int imu_wake_chip(void)
 {
-	return gpio_pin_interrupt_configure_dt(&ready, GPIO_INT_LEVEL_ACTIVE);
+	return listen_ready(GPIO_INT_LEVEL_ACTIVE);
 }

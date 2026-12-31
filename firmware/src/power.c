@@ -1,4 +1,6 @@
+#if defined(CONFIG_SOC_SERIES_NRF52)
 #include <hal/nrf_power.h>
+#endif
 
 #include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/gpio.h>
@@ -20,14 +22,14 @@ LOG_MODULE_REGISTER(power, LOG_LEVEL_INF);
 #define HUNG_MS 10000
 #define LOW_PERCENT 10
 
-static const struct gpio_dt_spec motor = GPIO_DT_SPEC_GET(USER, push_gpios);
-static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
-static const struct adc_dt_spec battery = ADC_DT_SPEC_GET(USER);
+/* Не описан вывод в накладке платы - port у него NULL. */
+static const struct gpio_dt_spec motor = GPIO_DT_SPEC_GET_OR(USER, push_gpios, {0});
+static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET_OR(DT_ALIAS(led0), gpios, {0});
 
 static const struct device *const watchdog = DEVICE_DT_GET(DT_ALIAS(watchdog0));
 static int watch = -1;
 
-static uint16_t millivolts; /* 0 - ещё не знаем */
+static uint16_t millivolts; /* 0 - не знаем */
 
 /* Литий-полимерный под нагрузкой в несколько миллиампер: мВ и сколько осталось, %. */
 static const struct {
@@ -35,9 +37,16 @@ static const struct {
 	uint8_t percent;
 } discharge[] = {{4150, 100}, {3980, 80}, {3850, 60}, {3770, 40}, {3700, 20}, {3600, 8}, {3400, 0}};
 
+static void set(const struct gpio_dt_spec *pin, int value)
+{
+	if (pin->port != NULL) {
+		(void)gpio_pin_set_dt(pin, value);
+	}
+}
+
 static void motor_off(struct k_work *work)
 {
-	(void)gpio_pin_set_dt(&motor, 0);
+	set(&motor, 0);
 }
 
 static K_WORK_DELAYABLE_DEFINE(motor_off_work, motor_off);
@@ -50,42 +59,29 @@ static void blink(struct k_work *work)
 {
 	atomic_val_t left = atomic_get(&blinks);
 
-	(void)gpio_pin_set_dt(&led, left % 2);
+	set(&led, left % 2);
 	if (left > 0) {
 		atomic_dec(&blinks);
 		k_work_reschedule(&blink_work, left % 2 == 1 ? K_MSEC(30) : K_MSEC(170));
 	}
 }
 
-int power_init(void)
-{
-	/* P0.13 первым делом в ноль: пока вывод не настроен, моторчик включён. */
-	int rc = gpio_pin_configure_dt(&motor, GPIO_OUTPUT_INACTIVE);
-
-	rc = rc != 0 ? rc : gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
-	rc = rc != 0 ? rc : adc_channel_setup_dt(&battery);
-	power_measure();
-
-	/* Кнопки у датчика нет: зависнет - перезапустить его некому. */
-	const struct wdt_timeout_cfg hung = {.window.max = HUNG_MS, .flags = WDT_FLAG_RESET_SOC};
-
-	watch = wdt_install_timeout(watchdog, &hung);
-	if (watch >= 0) {
-		(void)wdt_setup(watchdog, WDT_OPT_PAUSE_HALTED_BY_DBG);
-	}
-	return rc;
-}
-
-void power_alive(void)
-{
-	if (watch >= 0) {
-		(void)wdt_feed(watchdog, watch);
-	}
-}
-
+/* Воткнут ли в USB. Узнать нечем - считаем, что нет. */
 static bool charging(void)
 {
+#if defined(CONFIG_SOC_SERIES_NRF52)
 	return (nrf_power_usbregstatus_get(NRF_POWER) & NRF_POWER_USBREGSTATUS_VBUSDETECT_MASK) != 0;
+#else
+	return false;
+#endif
+}
+
+#if DT_NODE_HAS_PROP(USER, io_channels)
+static const struct adc_dt_spec battery = ADC_DT_SPEC_GET(USER);
+
+static int battery_init(void)
+{
+	return adc_channel_setup_dt(&battery);
 }
 
 void power_measure(void)
@@ -103,6 +99,46 @@ void power_measure(void)
 	value = sample;
 	if (adc_raw_to_millivolts_dt(&battery, &value) == 0) {
 		millivolts = (uint16_t)CLAMP(value * 5, 0, UINT16_MAX); /* внутри чипа делитель на пять */
+	}
+}
+#else
+static int battery_init(void)
+{
+	return 0;
+}
+
+void power_measure(void)
+{
+}
+#endif
+
+int power_init(void)
+{
+	/* Кнопки у датчика нет: зависнет - перезапустить его некому. */
+	const struct wdt_timeout_cfg hung = {.window.max = HUNG_MS, .flags = WDT_FLAG_RESET_SOC};
+	int rc = 0;
+
+	/* Моторчик - первым делом в ноль: пока вывод не настроен, он включён. */
+	if (motor.port != NULL) {
+		rc = gpio_pin_configure_dt(&motor, GPIO_OUTPUT_INACTIVE);
+	}
+	if (led.port != NULL) {
+		rc = rc != 0 ? rc : gpio_pin_configure_dt(&led, GPIO_OUTPUT_INACTIVE);
+	}
+	rc = rc != 0 ? rc : battery_init();
+	power_measure();
+
+	watch = wdt_install_timeout(watchdog, &hung);
+	if (watch >= 0 && wdt_setup(watchdog, WDT_OPT_PAUSE_HALTED_BY_DBG) != 0) {
+		(void)wdt_setup(watchdog, 0); /* не всякий сторож умеет ждать отладчика */
+	}
+	return rc;
+}
+
+void power_alive(void)
+{
+	if (watch >= 0) {
+		(void)wdt_feed(watchdog, watch);
 	}
 }
 
@@ -141,7 +177,7 @@ uint8_t power_state(void)
 void power_push(uint16_t milliseconds)
 {
 	if (milliseconds > 0) {
-		(void)gpio_pin_set_dt(&motor, 1);
+		set(&motor, 1);
 		k_work_reschedule(&motor_off_work, K_MSEC(MIN(milliseconds, PUSH_MAX_MS)));
 	}
 }
@@ -154,10 +190,12 @@ void power_blink(uint8_t times)
 
 void power_off(void)
 {
+#if defined(CONFIG_POWEROFF)
 	LOG_INF("сплю до толчка");
-	(void)gpio_pin_set_dt(&motor, 0);
-	(void)gpio_pin_set_dt(&led, 0);
+	set(&motor, 0);
+	set(&led, 0);
 	(void)imu_watch();
-	(void)imu_wakes_chip();
+	(void)imu_wake_chip();
 	sys_poweroff();
+#endif
 }

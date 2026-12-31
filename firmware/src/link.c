@@ -79,6 +79,13 @@ static const struct bt_data advertisement[] = {
 
 static char name[sizeof("Sensorio XXXX")];
 
+void link_tell_battery(void)
+{
+#if defined(CONFIG_BT_BAS)
+	(void)bt_bas_set_battery_level(power_percent());
+#endif
+}
+
 static void advertise(struct k_work *work)
 {
 	const struct bt_data scan_answer[] = {BT_DATA(BT_DATA_NAME_COMPLETE, name, strlen(name))};
