@@ -1,6 +1,7 @@
 package io.github.krikz.sensorio
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
@@ -107,6 +108,7 @@ class Trainer(private val context: Context) {
             val (address, name, place) = row.split("|").takeIf { it.size == 3 } ?: return@mapNotNull null
             Worn(address, name, place.toIntOrNull()?.let(Place.entries::getOrNull))
         },
+        record = Recorder.last(context),
     )
 
     private fun choose(change: (State) -> State) {
@@ -131,7 +133,8 @@ class Trainer(private val context: Context) {
                 return@post
             }
             open(now.sport, now.leftFront)
-            record = Recorder(context, "${now.sport}, ${if (now.leftFront) "левая" else "правая"} впереди, ${BuildConfig.VERSION_NAME}")
+            val stance = if (now.leftFront) "левая" else "правая"
+            record = Recorder(context, "${now.sport}, $stance впереди, ${BuildConfig.VERSION_NAME}, ${Build.MODEL}")
             if (!radio.want(sensors.values.map { it.address })) {
                 screen.update { it.copy(trouble = "Включи Bluetooth: датчиков не слышно.") }
             }
@@ -151,7 +154,7 @@ class Trainer(private val context: Context) {
 
     private fun open(sport: Sport, leftFront: Boolean) {
         core = Core.create(sport.ordinal, leftFront)
-        screen.update { it.copy(turns = emptyList(), reps = 0, said = "", report = null, trouble = null, record = null) }
+        screen.update { it.copy(turns = emptyList(), reps = 0, said = "", report = null, trouble = null, record = emptyList()) }
     }
 
     /** Примерка или дорога — ядру, в запись и на экран. */
@@ -178,12 +181,12 @@ class Trainer(private val context: Context) {
         example?.close()
         example = null
         record?.close()
-        val file = record?.file?.name
+        val files = record?.files.orEmpty().map { it.name }
         record = null
         Core.free(core)
         core = 0L
         screen.update { old ->
-            old.copy(stage = Stage.Idle, example = false, record = file, worn = old.worn.map { it.copy(alive = false) })
+            old.copy(stage = Stage.Idle, example = false, record = files, worn = old.worn.map { it.copy(alive = false) })
         }
     }
 

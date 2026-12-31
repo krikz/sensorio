@@ -3,56 +3,108 @@ package io.github.krikz.sensorio
 import android.content.Context
 import java.io.BufferedReader
 import java.io.File
+import java.io.FilterOutputStream
 import java.io.InputStream
+import java.io.OutputStream
 import java.io.Writer
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import kotlin.math.roundToInt
 
 /**
  * Запись тренировки: по ней ядро и доводят. Строка — вид, время в микросекундах и дальше по виду:
  * `S` — отсчёт телефона (место, гироскоп, акселерометр), `B` — давление воздуха, гПа, `P` — пакет датчика (место, байты),
  * `C` — началась примерка, `fit`, или дорога, `go`, и кто при этом надет, `E` — что ядро на это ответило.
+ *
+ * День катания — мегабайт тридцать, а бот в Телеграме берёт файлы до двадцати. Поэтому запись идёт частями, и каждая
+ * читается сама по себе: начинается с того же, на чём кончилась прошлая.
  */
-class Recorder(context: Context, head: String) {
-    val file: File
-    private val out: Writer
+class Recorder(context: Context, private val head: String, private val part: Long = 15_000_000) {
+    /** Части по порядку. */
+    val files = mutableListOf<File>()
+    private val folder = folder(context).apply { mkdirs() }
+    private val name = LocalDateTime.now().format(DateTimeFormatter.ofPattern(STAMP))
+    private lateinit var file: Counted
+    private lateinit var out: Writer
+    private var going = ""
+    private var savedUs = 0L
 
     init {
-        val folder = folder(context).apply { mkdirs() }
-        // помним двадцать последних: час записи — мегабайт десять
-        folder.listFiles().orEmpty().sortedDescending().drop(19).forEach { it.delete() }
-        file = File(folder, LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")) + ".csv.gz")
-        out = GZIPOutputStream(file.outputStream(), 1 shl 16).bufferedWriter()
-        out.write("# sensorio 1, $head\n")
+        next()
     }
 
     fun sample(atUs: Long, place: Place, gyro: FloatArray, accel: FloatArray) {
-        out.write("S,$atUs,${place.ordinal},${gyro[0]},${gyro[1]},${gyro[2]},${accel[0]},${accel[1]},${accel[2]}\n")
+        // тише собственного шума датчика: 0,001 рад/с и 0,01 м/с²
+        fun rounded(values: FloatArray, scale: Float) = values.take(3).joinToString(",") { "${(it * scale).roundToInt() / scale}" }
+        row('S', atUs, "${place.ordinal},${rounded(gyro, 1000f)},${rounded(accel, 100f)}")
     }
 
-    fun pressure(atUs: Long, hpa: Float) = out.write("B,$atUs,$hpa\n")
+    fun pressure(atUs: Long, hpa: Float) = row('B', atUs, "$hpa")
 
-    fun packet(atUs: Long, place: Place, bytes: ByteArray) {
-        out.write("P,$atUs,${place.ordinal},")
-        bytes.forEach { byte ->
-            out.write(HEX, (byte.toInt() shr 4 and 15), 1)
-            out.write(HEX, (byte.toInt() and 15), 1)
-        }
-        out.write("\n")
+    fun packet(atUs: Long, place: Place, bytes: ByteArray) =
+        row('P', atUs, "${place.ordinal}," + bytes.joinToString("") { "%02x".format(it) })
+
+    fun began(atUs: Long, what: String) {
+        going = what
+        row('C', atUs, what)
     }
 
-    fun began(atUs: Long, what: String) = out.write("C,$atUs,$what\n")
-
-    fun event(atUs: Long, line: String) = out.write("E,$atUs,$line\n")
+    fun event(atUs: Long, line: String) = row('E', atUs, line)
 
     fun close() = out.close()
 
+    private fun row(kind: Char, atUs: Long, rest: String) {
+        if (file.bytes > part) {
+            next()
+            out.write("C,$atUs,$going\n")
+        }
+        out.write("$kind,$atUs,$rest\n")
+        if (atUs - savedUs > SAVE_US) { // убьют приложение посреди дня — пропадут секунды, а не запись
+            out.flush()
+            savedUs = atUs
+        }
+    }
+
+    private fun next() {
+        if (files.isNotEmpty()) out.close()
+        // помним двадцать последних
+        folder.listFiles().orEmpty().sortedDescending().drop(19).forEach { it.delete() }
+        files += File(folder, name + (if (files.isEmpty()) "" else "_${files.size + 1}") + ".csv.gz")
+        file = Counted(files.last().outputStream())
+        out = GZIPOutputStream(file, 1 shl 16, true).bufferedWriter()
+        out.write("# sensorio 1, $head\n")
+    }
+
+    /** Сколько байт уже легло в файл. */
+    private class Counted(to: OutputStream) : FilterOutputStream(to) {
+        var bytes = 0L
+            private set
+
+        override fun write(byte: Int) {
+            out.write(byte)
+            bytes++
+        }
+
+        override fun write(from: ByteArray, at: Int, count: Int) {
+            out.write(from, at, count)
+            bytes += count
+        }
+    }
+
     companion object {
-        private const val HEX = "0123456789abcdef"
+        private const val SAVE_US = 10_000_000L
+        private const val STAMP = "yyyy-MM-dd_HH-mm-ss"
 
         fun folder(context: Context) = File(context.filesDir, "records")
+
+        /** Последняя запись, по частям: отправить её можно и назавтра. */
+        fun last(context: Context): List<String> {
+            val names = folder(context).list().orEmpty().filter { it.endsWith(".csv.gz") }
+            val latest = names.maxOrNull()?.take(STAMP.length) ?: return emptyList()
+            return names.filter { it.startsWith(latest) }.sortedWith(compareBy({ it.length }, { it })) // вторая раньше десятой
+        }
 
         fun open(stream: InputStream): BufferedReader = GZIPInputStream(stream, 1 shl 16).bufferedReader()
 

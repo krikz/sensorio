@@ -56,7 +56,7 @@ class Hands(
     val go: () -> Unit,
     val stop: () -> Unit,
     val example: () -> Unit,
-    val share: (String) -> Unit,
+    val share: (List<String>) -> Unit,
 )
 
 private val Ink = Color(0xFF0C1624)
@@ -87,8 +87,8 @@ fun Screen(now: State, hands: Hands) {
 private fun Ready(now: State, hands: Hands) {
     Words("Sensorio", Snow, 30.sp, weight = FontWeight.Bold)
     now.report?.let { Summary(it) }
-    now.record?.let { name ->
-        Words("Отправить запись", Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.share(name) }.padding(vertical = 6.dp))
+    if (now.record.isNotEmpty()) {
+        Words("Отправить запись", Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.share(now.record) }.padding(vertical = 6.dp))
     }
     Choice(Sport.entries, now.sport, { it.title }, hands.sport)
     if (now.sport == Sport.Board) {
@@ -135,9 +135,9 @@ private fun SensorRow(one: Worn, wear: (Place?) -> Unit, update: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Plate)
             .clickable(role = Role.DropdownList) { open = true }.padding(12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column {
+        Column(Modifier.weight(1f)) {
             Words(one.name + (one.battery?.let { " · $it %" } ?: ""), Snow, 17.sp)
             one.trouble?.let { Words(it, Berry, 14.sp) }
             one.note?.let { Words(it, Mist, 14.sp) }
