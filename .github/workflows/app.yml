@@ -21,7 +21,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.11.1
-      - run: gradle lintRelease assembleRelease
+      - run: gradle testReleaseUnitTest lintRelease assembleRelease
         working-directory: app
       - run: cp app/build/outputs/apk/release/app-release.apk sensorio.apk 2>/dev/null || cp $(find app/build/outputs/apk/release -name '*.apk') sensorio.apk
       - uses: actions/upload-artifact@v4

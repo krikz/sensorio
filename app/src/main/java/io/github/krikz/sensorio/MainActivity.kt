@@ -65,13 +65,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun share(name: String) {
-        val file = File(Recorder.folder(this), name)
-        val link = FileProvider.getUriForFile(this, "$packageName.records", file)
-        val send = Intent(Intent.ACTION_SEND)
-            .setType("application/gzip")
-            .putExtra(Intent.EXTRA_STREAM, link)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private fun share(names: List<String>) {
+        val links = names.map { FileProvider.getUriForFile(this, "$packageName.records", File(Recorder.folder(this), it)) }
+        val send = if (links.size == 1) {
+            Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, links.single())
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(links))
+        }
+        send.setType("application/gzip").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         startActivity(Intent.createChooser(send, getString(R.string.share_record)))
     }
 }

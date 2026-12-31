@@ -58,7 +58,8 @@ data class State(
     val said: String = "",
     val report: Report? = null,
     val trouble: String? = null,
-    val record: String? = null,
+    /** Файлы последней записи, по частям. */
+    val record: List<String> = emptyList(),
 ) {
     /** Надетые датчики: на каком месте какой. */
     val sensors: Map<Place, Worn>
