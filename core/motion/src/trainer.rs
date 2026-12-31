@@ -8,7 +8,7 @@ use crate::clock::Clock;
 use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES};
 use crate::math::{degrees, Quat, Smooth};
 use crate::packet;
-use crate::turns::{Now, Reps, Turn, Turns, BY_EDGE, BY_YAW};
+use crate::turns::{Now, Reps, Turn, Turns, BY_EDGE, BY_KNEE, BY_THIGH, BY_YAW};
 
 /// Шаг позы и насколько она отстаёт, мкс.
 const STEP_US: i64 = 20_000;
@@ -110,6 +110,8 @@ pub struct Run {
     pub left: Arcs,
     pub right: Arcs,
     pub reps: u16,
+    /// Глубину мерил телефон в кармане: не до параллели, а как в других приседаниях этого подхода.
+    pub by_phone: bool,
     /// Правила по порядку таблицы: сколько раз смотрели и сколько раз вышло.
     pub kept: [(u16, u16); RULES],
 }
@@ -189,6 +191,8 @@ pub struct Trainer {
     turns: Option<Turns>,
     by_edge: bool,
     reps: Reps,
+    /// Два самых глубоких приседания подхода, °.
+    lowest: [f32; 2],
     easing: [Smooth; MARKS],
     /// Числа в глубине нынешнего движения.
     deepest: Marks,
@@ -220,6 +224,7 @@ impl Trainer {
             turns: None,
             by_edge: false,
             reps: Reps::default(),
+            lowest: [0.0; 2],
             easing: [Smooth::default(); MARKS],
             deepest: [None; MARKS],
             last: None,
@@ -270,7 +275,7 @@ impl Trainer {
     pub fn go(&mut self, worn: &[Place]) {
         self.expect(worn);
         self.turns = None;
-        self.reps = Reps::default();
+        (self.reps, self.lowest) = (Reps::default(), [0.0; 2]);
         self.again();
         if self.by_phone() {
             self.fittings = [Fitting::default(); PLACES];
@@ -293,7 +298,7 @@ impl Trainer {
 
     /// Нынешний спуск, даже если он ещё не кончился.
     pub fn summary(&self) -> Run {
-        let mut run = self.run;
+        let mut run = Run { by_phone: self.by_phone(), ..self.run };
         for (kept, tally) in run.kept.iter_mut().zip(self.coach.tallies()) {
             *kept = (tally.seen, tally.good);
         }
@@ -568,18 +573,36 @@ impl Trainer {
 
     fn lifting(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
         let marks = self.marks();
-        let Some(knee) = marks[Mark::Knee as usize].or(marks[Mark::Thigh as usize]) else { return };
-        let (depth, deeper) = self.reps.next(knee);
+        let (knee, thigh) = (marks[Mark::Knee as usize], marks[Mark::Thigh as usize]);
+        let Some((bend, dip)) = knee.map(|knee| (knee, BY_KNEE)).or(thigh.map(|thigh| (thigh, BY_THIGH))) else {
+            return;
+        };
+        let (depth, deeper) = self.reps.next(at_us, bend, dip);
         if deeper {
             self.deepest = marks;
         }
-        if depth.is_some() {
-            let marks = self.deepest;
+        if let Some(depth) = depth {
+            let mut marks = self.deepest;
+            if self.by_phone() {
+                marks[Mark::Thigh as usize] = Some(self.as_usual(depth));
+            }
             self.run.reps += 1;
             tell(Event::Rep(self.run.reps, marks));
             if let Some(words) = self.coach.look(at_us, &[When::Rep], &marks) {
                 tell(Event::Say(words));
             }
+        }
+    }
+
+    /// Глубина против других приседаний подхода, %: сколько градусов бедра прячет карман, не узнать. Мерка — второе по глубине:
+    /// один раз можно и за гантелью нагнуться.
+    fn as_usual(&mut self, depth: f32) -> f32 {
+        let [most, second] = self.lowest;
+        self.lowest = if depth > most { [depth, most] } else { [most, second.max(depth)] };
+        if second > 0.0 {
+            100.0 * depth / second
+        } else {
+            100.0
         }
     }
 }
