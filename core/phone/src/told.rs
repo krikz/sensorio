@@ -38,7 +38,7 @@ fn marks_json(marks: &Marks) -> String {
         ("waist", Mark::Waist),
         ("back", Mark::Back),
         ("arm", Mark::Arm),
-        ("shin", Mark::Shin),
+        ("weight", Mark::Weight),
         ("thigh", Mark::Thigh),
         ("arc", Mark::Arc),
     ];

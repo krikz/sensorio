@@ -5,7 +5,7 @@
 //! у бедра и голени общая, и угол между ними — разность их наклонов вокруг неё: куда человек едет, знать не нужно, и уход
 //! гироскопа по курсу углам не мешает.
 
-use crate::math::{degrees, Quat, Vec3};
+use crate::math::{degrees, radians, Quat, Vec3};
 
 /// Где датчик. Телефон в кармане — тоже датчик: на груди или на бедре.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +92,17 @@ pub struct Lean {
     pub right: f32,
     /// Всего, куда бы ни было.
     pub total: f32,
+}
+
+impl Lean {
+    /// Насколько эта кость наклонена вперёд сильнее той, °. Датчики знают только отвес, а вбок кости завалены по-разному, и
+    /// один и тот же уклон каждая видит под своим углом, — поэтому та сперва ставится с нашим креном.
+    fn beyond(self, other: Lean) -> f32 {
+        let ahead = libm::sinf(radians(other.forward)) * libm::cosf(radians(other.right));
+        let upright = libm::cosf(radians(self.right));
+        let along = libm::sqrtf((upright * upright - ahead * ahead).max(0.0));
+        self.forward - degrees(libm::atan2f(ahead, along))
+    }
 }
 
 /// Как датчик сидит: оси тела в осях датчика.
@@ -217,6 +228,11 @@ pub struct Pose {
 
 /// Лёжа на боку ось колена смотрит вверх, и угла вокруг неё не видно, °.
 const ON_THE_SIDE: f32 = 70.0;
+/// На сколько сантиметров бедро и спина уведут вес, если лягут плашмя: длина кости на долю массы, которую она несёт (Винтер,
+/// 2009), у человека в 1,75 м. А стоит человек в ботинках не столбом: бедро отклонено назад на столько градусов.
+const THIGH_CM: f32 = 34.0;
+const BACK_CM: f32 = 21.0;
+const THIGH_STANDS: f32 = 7.0;
 
 impl Pose {
     pub fn lean(&self, place: Place) -> Option<Lean> {
@@ -243,9 +259,25 @@ impl Pose {
         Some(self.lean(Place::Pelvis)?.forward - shins?)
     }
 
-    /// Наклон спины вперёд, °: по груди, а нет там датчика — по тазу.
+    /// Спина: грудь, а нет там датчика — таз.
+    fn trunk(&self) -> Option<Lean> {
+        self.lean(Place::Chest).or(self.lean(Place::Pelvis))
+    }
+
+    /// Наклон спины вперёд, °.
     pub fn back(&self) -> Option<f32> {
-        self.lean(Place::Chest).or(self.lean(Place::Pelvis)).map(|lean| lean.forward)
+        self.trunk().map(|lean| lean.forward)
+    }
+
+    /// Куда ушёл вес с середины стоп, см: вперёд — плюс. Меряется от голени, а не от отвеса: на склоне вперёд наклонено всё, а
+    /// лыжный ботинок держит голень у лыжи всегда почти одинаково. С камерами на склоне расходится обычно на 4 см
+    /// (`sim/tests/ski.rs`).
+    pub fn weight(&self) -> Option<f32> {
+        let (trunk, sin) = (self.trunk()?, |angle: f32| libm::sinf(radians(angle)));
+        let over = |side: Side| self.shank(side).map(|shank| trunk.beyond(shank));
+        let back = mean(over(Side::Left), over(Side::Right))?;
+        let knee = mean(self.knee(Side::Left), self.knee(Side::Right))?;
+        Some(THIGH_CM * (sin(THIGH_STANDS) - sin(THIGH_STANDS + knee)) + BACK_CM * sin(back))
     }
 
     /// Насколько поднята рука от бедра, °: 0 — висит, 90 — на уровне плеча.
@@ -317,6 +349,33 @@ mod tests {
                 Some(thigh.lean(sees_thigh(body * Quat::about(LEFT, radians(shin - knee)))));
             let told = pose.knee(Side::Left).unwrap();
             assert!((told - knee).abs() < 0.2, "курс {course}, крен {aside}: {told} вместо {knee}");
+        }
+    }
+
+    /// Поза одна, а склон и курс разные: вес там же. По отвесу он «уехал» бы вперёд вместе со склоном.
+    #[test]
+    fn the_weight_does_not_slide_down_the_slope() {
+        let weigh = |slope: f32, heading: f32| {
+            let ski = Quat::about(LEFT, radians(slope)) * Quat::about(Vec3::UP, radians(heading));
+            let legs = ski * Quat::about(AHEAD, radians(50.0));
+            let trunk = ski * Quat::about(AHEAD, radians(12.0)) * Quat::about(LEFT, radians(35.0));
+            let mut pose = Pose::default();
+            for (place, turn) in [
+                (Place::Pelvis, trunk),
+                (Place::LeftShank, legs),
+                (Place::RightShank, legs),
+                (Place::LeftThigh, legs * Quat::about(LEFT, radians(-50.0))),
+                (Place::RightThigh, legs * Quat::about(LEFT, radians(-60.0))),
+            ] {
+                pose.leans[place as usize] = Some(Mount::STRAIGHT.lean(turn));
+            }
+            pose.weight().unwrap()
+        };
+        let flat = weigh(0.0, 0.0);
+        assert!((flat - (34.0 * (0.122 - 0.883) + 21.0 * 0.574)).abs() < 0.1, "{flat}");
+        for (slope, heading) in [(12.0, 0.0), (20.0, 0.0), (20.0, 40.0), (20.0, -40.0), (30.0, 10.0)] {
+            let there = weigh(slope, heading);
+            assert!((there - flat).abs() < 1.0, "склон {slope}, курс {heading}: {there} вместо {flat}");
         }
     }
 
