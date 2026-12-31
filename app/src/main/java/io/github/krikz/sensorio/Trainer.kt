@@ -214,7 +214,7 @@ class Trainer(private val context: Context) {
 
     private fun found(address: String, name: String, battery: Int?, trouble: String?) {
         if (screen.value.worn.none { it.address == address }) choose { it.copy(worn = it.worn + Worn(address, name)) }
-        about(address) { it.copy(battery = battery, trouble = trouble) }
+        about(address) { it.copy(battery = battery?.let(::tidy), trouble = trouble) }
     }
 
     private fun silent(address: String) = about(address) { it.copy(alive = false) }
@@ -230,12 +230,13 @@ class Trainer(private val context: Context) {
         val told = Core.packet(core, place.ordinal, bytes, atUs)
         record?.packet(atUs, place, bytes)
         if (told < 0) return
-        val millivolts = told and 0xFFFF // ноль — мерить нечем
-        val percent = ((millivolts - EMPTY_MV) * 100 / (FULL_MV - EMPTY_MV)).coerceIn(0, 100) / 5 * 5
-        val battery = if (millivolts == 0) one.battery else percent
+        val battery = (told and 0xFF).takeIf { it <= 100 }?.let(::tidy) ?: one.battery
         if (!one.alive) screen.update { it.copy(trouble = null) }
         if (!one.alive || one.battery != battery) about(address) { it.copy(alive = true, battery = battery) }
     }
+
+    /** До пяти процентов: напряжение дрожит, и число на экране дрожало бы с ним. */
+    private fun tidy(percent: Int) = percent / 5 * 5
 
     // ------------------------------------------------------------------ ядро
 
@@ -340,7 +341,5 @@ class Trainer(private val context: Context) {
         /** Чисел в посадке одного датчика. */
         const val MOUNT = 9
         const val STEP_MS = 100L
-        const val EMPTY_MV = 3400
-        const val FULL_MV = 4150
     }
 }

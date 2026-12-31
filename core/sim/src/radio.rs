@@ -15,9 +15,10 @@ pub struct Air {
 }
 
 impl Air {
-    /// Пакеты одного датчика. Часы его кварца врут на `drift` миллионных; с первого раза пакет доходит не всегда, `lost` не
-    /// доходит вовсе.
+    /// Пакеты одного датчика. Часы его кварца врут на `drift` миллионных; с первого раза пакет доходит не всегда, и следующие
+    /// ждут за ним: порядок Bluetooth держит. `lost` не доходит вовсе — в очереди датчика им не хватило места.
     pub fn carry(&mut self, place: Place, packets: &[(f64, [u8; POSE_LEN])], drift: f64, lost: f64, dice: &mut Dice) {
+        let mut came = 0.0_f64;
         for (ready, bytes) in packets {
             if dice.even() < lost {
                 continue;
@@ -26,8 +27,8 @@ impl Air {
             while dice.even() < 0.15 {
                 road += 0.040;
             }
-            let at = ready * (1.0 - drift * 1e-6) + road;
-            self.heard.push(((at * 1e6) as i64, place, *bytes));
+            came = came.max(ready * (1.0 - drift * 1e-6) + road);
+            self.heard.push(((came * 1e6) as i64, place, *bytes));
         }
         self.heard.sort_by_key(|(at, _, _)| *at);
     }

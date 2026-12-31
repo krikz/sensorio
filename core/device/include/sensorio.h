@@ -44,6 +44,9 @@ uint32_t sensorio_pose(uint8_t out[SENSORIO_POSE_LEN], uint8_t state, uint16_t b
 // Сырой пакет — то же самое, пока телефон на него подписан: его длина или 0.
 uint32_t sensorio_raw(uint8_t out[SENSORIO_RAW_LEN], uint8_t state);
 
+// Сколько осталось в аккумуляторе, %; 0 мВ — мерить нечем, 255. Телефон считает по той же кривой.
+uint8_t sensorio_percent(uint16_t battery_mv);
+
 // Даёт прошивка: ядро сломалось, перезапустить чип.
 _Noreturn void sensorio_panic(void);
 
