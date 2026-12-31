@@ -9,8 +9,10 @@
 Один с первого раза опаздывает: как только телефон услышал первого, он на --late секунд замолкает. И он же посреди спуска
 пропадает на пять секунд - человек закрыл его собой.
 
+Первый воткнут в USB: попросят загрузчик - «станет диском» и уйдёт из эфира, как настоящий.
+
 Строка печати - событие: «слышно <имя>», «опоздает», «телефон слушает», «телефон ушёл», «пропал», «играю примерку», «играю спуск»,
-«доиграл».
+«доиграл», «станет диском».
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import struct
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from bumble.att import ATT_Error
 from bumble.core import UUID, AdvertisingData
 from bumble.device import Connection, Device
 from bumble.gatt import Characteristic, CharacteristicValue, Service
@@ -32,6 +35,7 @@ SERVICE = "5e4501a0-7c1e-4b5a-9a3d-0c6b7f5e2d10"
 POSE = "5e4501a1-7c1e-4b5a-9a3d-0c6b7f5e2d10"
 RAW = "5e4501a2-7c1e-4b5a-9a3d-0c6b7f5e2d10"
 PUSH = "5e4501a3-7c1e-4b5a-9a3d-0c6b7f5e2d10"
+DOOR = "5e4501a4-7c1e-4b5a-9a3d-0c6b7f5e2d10"
 PLACES = ["таз", "левое бедро", "левая голень", "правое бедро", "правая голень", "грудь", "левая рука", "правая рука"]
 TICKS = 32768
 PACKET = 4 * 328  # между пакетами, 1/32768 с
@@ -66,6 +70,7 @@ class Sensor:
 
     def __init__(self, place: int, stands: bytes, crew: "Crew") -> None:
         self.place, self.body, self.crew = place, stands, crew
+        self.plugged = place == 0
         self.number, self.time = 0, (place + 1) * 1_000_003  # часы у датчиков врозь
         self.rows: List[Row] = []
         self.began = 0.0
@@ -83,13 +88,14 @@ class Sensor:
             Characteristic(UUID(RAW), Characteristic.Properties.NOTIFY, Characteristic.READABLE),
             Characteristic(UUID(PUSH), Characteristic.Properties.WRITE_WITHOUT_RESPONSE, Characteristic.WRITEABLE,
                            CharacteristicValue(write=self.pushed)),
+            Characteristic(UUID(DOOR), Characteristic.Properties.WRITE, Characteristic.WRITEABLE, CharacteristicValue(write=self.asked)),
         ]))
         self.pose.on("subscription", self.subscribed)
         self.device.on("connection", self.came)
         self.device.advertising_data = bytes(AdvertisingData([
             (AdvertisingData.FLAGS, bytes([0x06])),
             (AdvertisingData.COMPLETE_LIST_OF_128_BIT_SERVICE_CLASS_UUIDS, bytes(UUID(SERVICE))),
-            (AdvertisingData.MANUFACTURER_SPECIFIC_DATA, bytes([0xFF, 0xFF, BATTERY, 0])),
+            (AdvertisingData.MANUFACTURER_SPECIFIC_DATA, bytes([0xFF, 0xFF, BATTERY, int(self.plugged)])),
         ]))
         self.device.scan_response_data = bytes(AdvertisingData([(AdvertisingData.COMPLETE_LOCAL_NAME, name_of(self.place).encode())]))
         await self.device.power_on()
@@ -121,6 +127,18 @@ class Sensor:
 
     def pushed(self, _connection: object, value: bytes) -> None:
         print("толкнуть", name_of(self.place), struct.unpack("<H", value)[0], "мс", flush=True)
+
+    def asked(self, _connection: object, value: bytes) -> None:
+        """Загрузчик: слово целиком и только в USB, иначе отказ - как в прошивке."""
+        if value != b"UF2":
+            raise ATT_Error(0x13)
+        if not self.plugged:
+            raise ATT_Error(0xFC)
+        asyncio.get_running_loop().create_task(self.become_disk())
+
+    async def become_disk(self) -> None:
+        await asyncio.sleep(0.3)  # ответ телефону ещё должен уйти
+        await self.hide("станет диском", 3600)
 
     def subscribed(self, _connection: object, notify: bool, _indicate: bool) -> None:
         if notify and not self.listened:

@@ -50,6 +50,7 @@ class Hands(
     val front: (Boolean) -> Unit,
     val pocket: (Pocket) -> Unit,
     val wear: (String, Place?) -> Unit,
+    val update: (String) -> Unit,
     val search: (Boolean) -> Unit,
     val fit: () -> Unit,
     val go: () -> Unit,
@@ -105,22 +106,31 @@ private fun Ready(now: State, hands: Hands) {
 @Composable
 private fun Sensors(now: State, hands: Hands) {
     Named("Датчики") {
-        now.worn.forEach { one -> SensorRow(one) { hands.wear(one.address, it) } }
+        now.worn.forEach { one -> SensorRow(one, { hands.wear(one.address, it) }, { hands.update(one.address) }) }
         val words = when {
             now.searching && now.worn.isEmpty() -> "Ищу… Пошевели датчик, чтобы он проснулся"
             now.searching -> "Хватит искать"
             else -> "Найти датчики"
         }
         Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.search(!now.searching) }.padding(vertical = 6.dp))
-        if (now.worn.isEmpty()) {
-            val alone = if (now.sport == Sport.Squat) "приседания" else "повороты"
-            Words("Датчиков нет — $alone посчитает и сам телефон.", Mist, 15.sp)
-        }
+        advice(now)?.let { Words(it, Mist, 15.sp) }
     }
 }
 
+/** Что подсказать про датчики: одинаковые с виду, и на всё тело их сначала не хватает. */
+private fun advice(now: State): String? = when {
+    now.worn.isEmpty() -> "Датчиков нет — ${if (now.sport == Sport.Squat) "приседания" else "повороты"} посчитает и сам телефон."
+    now.searching && now.worn.any { it.place == null } -> "Буди по одному: появился — скажи, куда надет, и надевай."
+    now.sensors.size in 1..4 -> when (now.sport) {
+        Sport.Board -> "Мало датчиков — начни с передней ноги: голень, бедро, потом таз."
+        Sport.Ski -> "Мало датчиков — начни с голеней, потом бёдра и таз."
+        Sport.Squat -> "Мало датчиков — начни с одной ноги: голень, бедро, потом таз."
+    }
+    else -> null
+}
+
 @Composable
-private fun SensorRow(one: Worn, wear: (Place?) -> Unit) {
+private fun SensorRow(one: Worn, wear: (Place?) -> Unit, update: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Plate)
@@ -130,6 +140,7 @@ private fun SensorRow(one: Worn, wear: (Place?) -> Unit) {
         Column {
             Words(one.name + (one.battery?.let { " · $it %" } ?: ""), Snow, 17.sp)
             one.trouble?.let { Words(it, Berry, 14.sp) }
+            one.note?.let { Words(it, Mist, 14.sp) }
         }
         Words(one.place?.title ?: "куда надет?", if (one.place == null) Berry else Grass, 17.sp)
         DropdownMenu(open, { open = false }) {
@@ -137,6 +148,12 @@ private fun SensorRow(one: Worn, wear: (Place?) -> Unit) {
                 DropdownMenuItem({ Text(place?.title ?: "никуда") }, {
                     open = false
                     wear(place)
+                })
+            }
+            if (one.plugged) {
+                DropdownMenuItem({ Text("обновить прошивку") }, {
+                    open = false
+                    update()
                 })
             }
         }

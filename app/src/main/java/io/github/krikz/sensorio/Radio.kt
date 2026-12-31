@@ -36,7 +36,7 @@ import java.util.UUID
 class Radio(
     private val context: Context,
     private val work: Handler,
-    private val found: (address: String, name: String, battery: Int?, trouble: String?) -> Unit,
+    private val found: (address: String, name: String, battery: Int?, plugged: Boolean, trouble: String?) -> Unit,
     private val silent: (address: String) -> Unit,
     private val heard: (address: String, bytes: ByteArray, atUs: Long) -> Unit,
 ) {
@@ -46,6 +46,9 @@ class Radio(
 
     /** Кого подключаем: прямые подключения Андроид ведёт по одному. */
     private var joining: String? = null
+
+    /** Чью прошивку меняем и кому сказать, вышло ли. */
+    private var updating: Pair<String, (Boolean) -> Unit>? = null
     private var searching = false
     private var listening = false
 
@@ -69,6 +72,23 @@ class Radio(
     fun want(addresses: Collection<String>): Boolean {
         wanted += addresses
         return listen()
+    }
+
+    /** Позвать загрузчик датчика: плата станет на компьютере диском для новой прошивки. Не в USB — датчик откажет. */
+    fun update(address: String, done: (well: Boolean) -> Unit) {
+        val mine = address to done
+        updating = mine
+        work.postDelayed({ if (updating === mine) updated(address, false) }, UPDATE_MS)
+        listen()
+    }
+
+    private fun updated(address: String, well: Boolean) {
+        val (waited, done) = updating ?: return
+        if (waited != address) return
+        updating = null
+        leave(address)
+        done(well)
+        listen()
     }
 
     fun dropAll() {
@@ -97,7 +117,7 @@ class Radio(
 
     /** Эфир нужен, пока ищем новых или не хватает своих. Лишний раз не дёргаем: пять запусков за полминуты — и молчит. */
     private fun listen(): Boolean {
-        val needed = searching || wanted.any { it !in links }
+        val needed = searching || updating != null || wanted.any { it !in links }
         val scanner = adapter?.takeIf { allowed() && it.isEnabled }?.bluetoothLeScanner
         if (scanner == null) {
             listening = false
@@ -136,13 +156,43 @@ class Radio(
         val told = result.scanRecord?.getManufacturerSpecificData(MAKER)?.takeIf { it.size >= 2 }
         val state = told?.get(1)?.toInt() ?: 0
         val trouble = if (state and NO_SENSOR != 0) "датчик движения не отвечает" else null
-        found(address, name, told?.get(0)?.toInt()?.takeIf { it in 1..100 }, trouble)
-        if (address in wanted && address !in links && joining == null) {
-            joining = address
-            links[address] = result.device.connectGatt(
-                context, false, Link(address), BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK, work,
-            )
+        found(address, name, told?.get(0)?.toInt()?.takeIf { it in 1..100 }, state and PLUGGED != 0, trouble)
+        if (address in links || joining != null) return
+        when (address) {
+            updating?.first -> join(result.device, Update(address))
+            in wanted -> join(result.device, Link(address))
         }
+    }
+
+    private fun join(device: BluetoothDevice, talk: BluetoothGattCallback) {
+        joining = device.address
+        links[device.address] =
+            device.connectGatt(context, false, talk, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_1M_MASK, work)
+    }
+
+    /** Соединение ради одной записи: «стань диском». */
+    private inner class Update(private val address: String) : BluetoothGattCallback() {
+        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, state: Int) {
+            val joined = state == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS
+            if (!joined || !gatt.discoverServices()) updated(address, false)
+        }
+
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            val door = gatt.getService(SERVICE)?.getCharacteristic(DOOR)
+            if (door == null) {
+                updated(address, false) // прошивка старше этой двери
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeCharacteristic(door, WORD, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
+            } else {
+                @Suppress("DEPRECATION")
+                door.value = WORD
+                @Suppress("DEPRECATION")
+                gatt.writeCharacteristic(door)
+            }
+        }
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt, to: BluetoothGattCharacteristic, status: Int) =
+            updated(address, status == BluetoothGatt.GATT_SUCCESS)
     }
 
     /** Соединение с одним датчиком. Просьбы — по одной, следующая после ответа: иначе Андроид их теряет. */
@@ -216,8 +266,14 @@ class Radio(
         const val MTU = 247
         const val AGAIN_MS = 30_000L
 
+        // firmware/src/link.c: слово целиком, чтобы не позвать загрузчик случайно
+        val DOOR: UUID = UUID.fromString("5e4501a4-7c1e-4b5a-9a3d-0c6b7f5e2d10")
+        val WORD = "UF2".toByteArray()
+        const val UPDATE_MS = 15_000L
+
         // данные производителя, firmware/src/link.c: заряд, % и состояние
         const val MAKER = 0xFFFF
+        const val PLUGGED = 1
         const val NO_SENSOR = 128
     }
 }
