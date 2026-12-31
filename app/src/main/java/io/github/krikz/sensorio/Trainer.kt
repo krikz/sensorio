@@ -66,7 +66,7 @@ class Trainer(private val context: Context) {
         work.post {
             if (core != 0L) return@post
             open(Stage.Going, Sport.Board, true)
-            example = Recorder.open(context.assets.open("example.csv.gz")).also { it.readLine() }
+            example = Recorder.open(context.assets.open("example.rec")).also { it.readLine() }
             screen.update { it.copy(example = true) }
             work.post(play)
         }

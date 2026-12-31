@@ -48,7 +48,7 @@ android {
         buildConfig = true
     }
     androidResources {
-        noCompress += "gz"
+        noCompress += "rec" // сжатый CSV; с настоящим именем, .gz, сборщик распаковал бы его и переименовал
     }
     lint {
         warningsAsErrors = true

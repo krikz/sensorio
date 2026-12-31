@@ -1,7 +1,7 @@
 //! Пример для приложения: человек с шестью датчиками примеряет их и едет. Печатает запись в том виде, в каком её пишет сам
 //! телефон (`app`, `Recorder.kt`); первая строка — о чём она.
 //!
-//! `cargo run --release -p sensorio-sim --bin example | gzip -9 > ../app/src/main/assets/example.csv.gz`
+//! `cargo run --release -p sensorio-sim --bin example | gzip -9 > ../app/src/main/assets/example.rec`
 //!
 //! Сначала ноги на пятках прямые — тренер просит сесть; сел — хвалит; потом взлетает задняя рука.
 
