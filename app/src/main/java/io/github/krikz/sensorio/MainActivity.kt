@@ -1,0 +1,78 @@
+package io.github.krikz.sensorio
+
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.runtime.getValue
+import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    private val askRadio = registerForActivityResult(RequestMultiplePermissions()) { given ->
+        if (given.values.all { it }) trainer().search(true)
+    }
+    private var then: (() -> Unit)? = null
+    private val askNotice = registerForActivityResult(RequestMultiplePermissions()) { then?.invoke() } // и без неё можно
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val trainer = trainer()
+        if (state == null && intent.getBooleanExtra("example", false)) trainer.example()
+        setContent {
+            val now by trainer.state.collectAsStateWithLifecycle()
+            Screen(
+                now,
+                Hands(
+                    sport = trainer::sport,
+                    front = trainer::front,
+                    pocket = trainer::pocket,
+                    wear = trainer::wear,
+                    search = { on -> if (on) askRadio.launch(radioRights()) else trainer.search(false) },
+                    fit = { noticed(trainer::fit) },
+                    go = { noticed(trainer::go) },
+                    stop = trainer::stop,
+                    example = trainer::example,
+                    share = ::share,
+                ),
+            )
+        }
+    }
+
+    override fun onStop() {
+        trainer().search(false)
+        super.onStop()
+    }
+
+    private fun radioRights() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+    /** С уведомлением: в нём кнопка «стоп», когда телефон заперт. */
+    private fun noticed(act: () -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            act()
+        } else {
+            then = act
+            askNotice.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+        }
+    }
+
+    private fun share(name: String) {
+        val file = File(Recorder.folder(this), name)
+        val link = FileProvider.getUriForFile(this, "$packageName.records", file)
+        val send = Intent(Intent.ACTION_SEND)
+            .setType("application/gzip")
+            .putExtra(Intent.EXTRA_STREAM, link)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        startActivity(Intent.createChooser(send, getString(R.string.share_record)))
+    }
+}

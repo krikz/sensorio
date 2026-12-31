@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Sensorio</string>
+    <string name="channel">Тренировка</string>
+    <string name="listening">Слежу за движением</string>
+    <string name="listening_more">Телефон можно убрать в карман, экран погасить</string>
+    <string name="stop">Стоп</string>
+    <string name="share_record">Отправить запись</string>
+</resources>

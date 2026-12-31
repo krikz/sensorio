@@ -1,0 +1,290 @@
+package io.github.krikz.sensorio
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Что экран умеет просить. */
+class Hands(
+    val sport: (Sport) -> Unit,
+    val front: (Boolean) -> Unit,
+    val pocket: (Pocket) -> Unit,
+    val wear: (String, Place?) -> Unit,
+    val search: (Boolean) -> Unit,
+    val fit: () -> Unit,
+    val go: () -> Unit,
+    val stop: () -> Unit,
+    val example: () -> Unit,
+    val share: (String) -> Unit,
+)
+
+private val Ink = Color(0xFF0C1624)
+private val Plate = Color(0xFF16253A)
+private val Sun = Color(0xFFFFC832)
+private val Grass = Color(0xFF38D682)
+private val Berry = Color(0xFFFF5C50)
+private val Snow = Color(0xFFF2F6FB)
+private val Mist = Color(0xFF93A8C0)
+
+@Composable
+fun Screen(now: State, hands: Hands) {
+    Column(Modifier.fillMaxSize().background(Ink).systemBarsPadding().padding(16.dp)) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (now.stage == Stage.Idle) Ready(now, hands) else Going(now)
+        }
+        now.trouble?.let { Words(it, Berry, 17.sp, Modifier.padding(vertical = 8.dp)) }
+        Buttons(now, hands)
+    }
+}
+
+// ---------------------------------------------------------------------- перед стартом
+
+@Composable
+private fun Ready(now: State, hands: Hands) {
+    Words("Sensorio", Snow, 30.sp, weight = FontWeight.Bold)
+    now.report?.let { Summary(it) }
+    now.record?.let { name ->
+        Words("Отправить запись", Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.share(name) }.padding(vertical = 6.dp))
+    }
+    Choice(Sport.entries, now.sport, { it.title }, hands.sport)
+    if (now.sport == Sport.Board) {
+        Named("Впереди") { Choice(listOf(true, false), now.leftFront, { if (it) "левая" else "правая" }, hands.front) }
+    }
+    Named("Телефон") { Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket) }
+    Sensors(now, hands)
+}
+
+@Composable
+private fun Sensors(now: State, hands: Hands) {
+    Named("Датчики") {
+        now.worn.forEach { one -> SensorRow(one) { hands.wear(one.address, it) } }
+        val words = when {
+            now.searching && now.worn.isEmpty() -> "Ищу… Пошевели датчик, чтобы он проснулся"
+            now.searching -> "Хватит искать"
+            else -> "Найти датчики"
+        }
+        Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.search(!now.searching) }.padding(vertical = 6.dp))
+        if (now.worn.isEmpty()) Words("Датчиков нет — повороты посчитает и сам телефон.", Mist, 15.sp)
+    }
+}
+
+@Composable
+private fun SensorRow(one: Worn, wear: (Place?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Plate)
+            .clickable(role = Role.DropdownList) { open = true }.padding(12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Words(one.name, Snow, 17.sp)
+        Words(one.place?.title ?: "куда надет?", if (one.place == null) Berry else Grass, 17.sp)
+        DropdownMenu(open, { open = false }) {
+            (Place.entries + null).forEach { place ->
+                DropdownMenuItem({ Text(place?.title ?: "никуда") }, {
+                    open = false
+                    wear(place)
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun Summary(report: Report) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Plate).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Words(report.say, Snow, 19.sp)
+        report.rows.forEach { Words(it, Mist, 16.sp) }
+    }
+}
+
+// ---------------------------------------------------------------------- в деле
+
+@Composable
+private fun Going(now: State) {
+    if (now.example) Words("Пример: записанная поездка", Mist, 15.sp)
+    val title = if (now.stage == Stage.Fitting) "Примерка" else now.sport.title
+    Words(title, Snow, 26.sp, weight = FontWeight.Bold)
+    if (now.figure.shank != null && now.figure.thigh != null) {
+        Legs(now.figure)
+    }
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (now.said.isEmpty()) Plate else Sun).padding(18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Words(now.said.ifEmpty { "Слушаю" }, if (now.said.isEmpty()) Mist else Ink, 24.sp, weight = FontWeight.Bold, align = TextAlign.Center)
+    }
+    if (now.sport == Sport.Squat) {
+        Words("Приседаний: ${now.reps}", Snow, 26.sp)
+    } else {
+        Rhythm(now.turns)
+    }
+    now.report?.let { Summary(it) }
+}
+
+/** Повороты: сколько длился каждый. Ровный ритм — полоски одной длины. */
+@Composable
+private fun Rhythm(turns: List<TurnRow>) {
+    if (turns.isEmpty()) {
+        Words("Поворотов пока нет. Убери телефон в карман и поезжай.", Mist, 16.sp)
+        return
+    }
+    val longest = turns.maxOf { it.seconds }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        turns.forEach { turn ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Bar(turn.takeIf { it.left }, longest, Alignment.CenterEnd, Modifier.weight(1f))
+                Spacer(Modifier.width(6.dp))
+                Bar(turn.takeIf { !it.left }, longest, Alignment.CenterStart, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Bar(turn: TurnRow?, longest: Float, side: Alignment, modifier: Modifier) {
+    Box(modifier, contentAlignment = side) {
+        if (turn != null) {
+            val tone = if (turn.left) Sun else Grass
+            Box(Modifier.fillMaxWidth(0.3f + 0.7f * turn.seconds / longest).height(34.dp).clip(RoundedCornerShape(9.dp)).background(tone))
+            Words(String.format(Locale.ROOT, "%s %.1f", turn.side, turn.seconds).replace('.', ','), Ink, 15.sp, Modifier.padding(horizontal = 9.dp))
+        }
+    }
+}
+
+/** Нога сбоку, как её видят датчики. */
+@Composable
+private fun Legs(figure: Figure) {
+    val shank = figure.shank ?: return
+    val thigh = figure.thigh ?: return
+    val knee = 180 - (shank - thigh)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Canvas(Modifier.weight(1f).height(230.dp)) {
+            val bone = size.height * 0.34f
+            val ankle = Offset(size.width * 0.5f, size.height * 0.94f)
+            val kneeAt = up(ankle, shank, bone)
+            val hip = up(kneeAt, thigh, bone)
+            val tone = if (knee > 140) Sun else Grass
+            stick(ankle, kneeAt, tone)
+            stick(kneeAt, hip, tone)
+            figure.back?.let { stick(hip, up(hip, it, bone * 0.95f), Snow) }
+        }
+        Column(Modifier.weight(0.7f)) {
+            Words("колено", Mist, 17.sp)
+            Words("${knee.toInt()}°", if (knee > 140) Sun else Grass, 40.sp, weight = FontWeight.Bold)
+        }
+    }
+}
+
+private fun up(from: Offset, lean: Float, length: Float): Offset {
+    val angle = Math.toRadians(lean.toDouble())
+    return from + Offset((sin(angle) * length).toFloat(), (-cos(angle) * length).toFloat())
+}
+
+private fun DrawScope.stick(from: Offset, to: Offset, tone: Color) {
+    drawLine(tone, from, to, strokeWidth = 13.dp.toPx(), cap = StrokeCap.Round)
+}
+
+// ---------------------------------------------------------------------- кнопки
+
+@Composable
+private fun Buttons(now: State, hands: Hands) {
+    if (now.stage != Stage.Idle) {
+        Big("Стоп", Berry, Snow, hands.stop)
+        return
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Words("Послушать пример", Sun, 17.sp, Modifier.clickable(role = Role.Button, onClick = hands.example).padding(vertical = 10.dp))
+        if (now.worn.any { it.place != null }) {
+            Words("Примерить датчики", Sun, 17.sp, Modifier.clickable(role = Role.Button, onClick = hands.fit).padding(vertical = 10.dp))
+        }
+    }
+    Big("Поехали", Grass, Ink, hands.go)
+}
+
+@Composable
+private fun Big(words: String, tone: Color, ink: Color, act: () -> Unit) {
+    Box(
+        Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(20.dp)).background(tone).clickable(role = Role.Button, onClick = act),
+        contentAlignment = Alignment.Center,
+    ) {
+        Words(words, ink, 27.sp, weight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun Named(name: String, inside: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Words(name, Mist, 15.sp)
+        inside()
+    }
+}
+
+@Composable
+private fun <T> Choice(all: List<T>, chosen: T, name: (T) -> String, choose: (T) -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Plate)) {
+        all.forEach { one ->
+            val on = one == chosen
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (on) Sun else Plate)
+                    .clickable(role = Role.RadioButton) { choose(one) }.padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Words(name(one), if (on) Ink else Snow, 17.sp, weight = if (on) FontWeight.Bold else FontWeight.Normal)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Words(
+    words: String,
+    tone: Color,
+    size: TextUnit,
+    modifier: Modifier = Modifier,
+    weight: FontWeight = FontWeight.Normal,
+    align: TextAlign? = null,
+) = Text(words, modifier, color = tone, fontSize = size, fontWeight = weight, textAlign = align, lineHeight = size * 1.25f)
