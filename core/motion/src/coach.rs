@@ -160,9 +160,10 @@ impl Sport {
 const QUIET_US: i64 = 5_000_000;
 /// Ту же просьбу — не раньше, мкс.
 const SAME_US: i64 = 15_000_000;
-/// Из скольких последних раз и сколько плохих — повод просить; сколько хороших подряд — повод хвалить.
-const LOOK: u32 = 3;
-const BAD: u32 = 2;
+/// Из скольких последних раз и сколько плохих — повод просить; сколько хороших подряд — повод хвалить. Дуги и у мастера
+/// неровны: одна короткая — ещё не привычка, и просить о них с двух раз — каждый второй раз зря.
+const LOOK: (u32, u32) = (3, 2);
+const LOOK_AT_ARCS: (u32, u32) = (4, 3);
 const GOOD: u32 = 2;
 /// Просить одно и то же — не больше.
 const TRIES: u8 = 3;
@@ -252,8 +253,9 @@ impl Coach {
         }
         let place = (0..self.rules.len()).find(|&place| {
             let tally = &self.tallies[place];
-            let bad = (tally.past & ((1 << LOOK) - 1)).count_ones();
-            fresh[place] == Some(false) && !tally.left && bad >= BAD
+            let (look, bad) = if self.rules[place].mark == Mark::Arc { LOOK_AT_ARCS } else { LOOK };
+            let seen = (tally.past & ((1 << look) - 1)).count_ones();
+            fresh[place] == Some(false) && !tally.left && seen >= bad
         })?;
         self.focus = Some(place);
         self.tallies[place].asked = 1;
@@ -285,6 +287,20 @@ mod tests {
             number += 1;
             coach.look(number * 4_000_000, &[When::Heel, When::Turn], &heel(knee))
         })
+    }
+
+    #[test]
+    fn a_short_arc_or_two_is_not_a_habit() {
+        let mut coach = Coach::new(Sport::Board);
+        let mut said = [None; 8];
+        for (number, arc) in [50.0, 90.0, 55.0, 110.0, 50.0, 52.0, 95.0, 90.0].into_iter().enumerate() {
+            let mut marks = [None; MARKS];
+            marks[Mark::Arc as usize] = Some(arc);
+            said[number] = coach.look(number as i64 * 8_000_000, &[When::Turn, When::Toe], &marks);
+        }
+        // две короткие из трёх — молчит, три из четырёх — просит; две ровные подряд — хвалит
+        assert_eq!(said[..5], [None; 5]);
+        assert_eq!((said[5], said[6], said[7]), (Some("На носках держи дольше."), None, Some("Дуги ровные.")));
     }
 
     #[test]
