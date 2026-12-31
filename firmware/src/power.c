@@ -7,6 +7,7 @@
 #include <zephyr/drivers/adc.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/watchdog.h>
+#include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/poweroff.h>
@@ -192,12 +193,15 @@ void power_blink(uint8_t times)
 }
 
 #if defined(CONFIG_SOC_SERIES_NRF52)
-/* Слово загрузчику Adafruit, оно переживает сброс: показать диск. Не дождётся USB - через три секунды запустит прошивку снова. */
-#define SHOW_DISK 0x57
+/* Два байта чипа, которые переживают сброс и сон: первый - слово загрузчику Adafruit, второй - наш счёт. */
+#define FOR_LOADER 0
+#define FALLS 1
+#define SHOW_DISK 0x57 /* стать диском; компьютера нет - через три секунды загрузчик запустит прошивку снова */
+#define FALLS_MOST 3
 
 static void to_loader(struct k_work *work)
 {
-	nrf_power_gpregret_set(NRF_POWER, 0, SHOW_DISK);
+	nrf_power_gpregret_set(NRF_POWER, FOR_LOADER, SHOW_DISK);
 	sys_reboot(SYS_REBOOT_WARM);
 }
 
@@ -211,10 +215,37 @@ int power_update(void)
 	k_work_schedule(&to_loader_work, K_MSEC(300)); /* ответ телефону ещё должен уйти */
 	return 0;
 }
+
+void power_healthy(void)
+{
+	nrf_power_gpregret_set(NRF_POWER, FALLS, 0);
+}
+
+/*
+ * Прошивка, которая падает при старте, в заклеенном датчике - навсегда: телефон до неё не достучится. Поэтому раньше всего
+ * остального: третий старт подряд не прожил и минуты, а датчик в USB - сразу в загрузчик.
+ */
+static int count_falls(void)
+{
+	uint32_t falls = nrf_power_gpregret_get(NRF_POWER, FALLS);
+
+	if (falls >= FALLS_MOST && charging()) {
+		power_healthy();
+		to_loader(NULL);
+	}
+	nrf_power_gpregret_set(NRF_POWER, FALLS, MIN(falls + 1, FALLS_MOST));
+	return 0;
+}
+
+SYS_INIT(count_falls, PRE_KERNEL_1, 0);
 #else
 int power_update(void)
 {
 	return -ENOTSUP;
+}
+
+void power_healthy(void)
+{
 }
 #endif
 
@@ -224,6 +255,7 @@ void power_off(void)
 	LOG_INF("сплю до толчка");
 	set(&motor, 0);
 	set(&led, 0);
+	power_healthy();
 	(void)imu_watch();
 	(void)imu_wake_chip();
 	sys_poweroff();

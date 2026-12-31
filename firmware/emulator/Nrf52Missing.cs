@@ -85,15 +85,23 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 {
                     Sleep();
                 }
-                if(offset == KeptThroughReset && value != 0)
+                if(offset == ForLoader)
                 {
+                    // И ноль тоже: кто-то стёр слово раньше, чем его прочтёт загрузчик.
                     this.Log(LogLevel.Info, "загрузчику сказано 0x{0:X}", value);
+                }
+                if(offset == FallsCount)
+                {
+                    Falls = value;
                 }
                 return value;
             });
             machine.SystemBus.SetHookAfterPeripheralRead<uint>(clock, (value, offset) =>
-                offset == UsbStatus ? (OnCharger ? 1u : 0u) : value);
+                offset == UsbStatus ? (OnCharger ? 1u : 0u) : offset == FallsCount ? Falls : value);
         }
+
+        // Сколько раз подряд прошивка не прожила и минуты: этот байт чипа переживает сброс.
+        public uint Falls { get; set; }
 
         // Воткнут ли датчик в USB.
         public bool OnCharger { get; set; }
@@ -138,7 +146,8 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         private const long SystemOff = 0x500;
         private const long UsbStatus = 0x438;
-        private const long KeptThroughReset = 0x51C;
+        private const long ForLoader = 0x51C;
+        private const long FallsCount = 0x520;
         private const ulong PinSettings = 0x50000700;
         private const uint SenseHigh = 2;
 

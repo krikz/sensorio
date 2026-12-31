@@ -1,5 +1,6 @@
 # Датчик и «телефон» в одном эфире. Пути - переменными, их даёт run.sh.
-# К $asleep датчик уже спит: его ставят на зарядку и толкают, а ещё через пять секунд датчик движения зависает.
+# К $asleep датчик уже спит: его ставят на зарядку и толкают, а ещё через пять секунд датчик движения зависает. Под конец
+# прошивка «сломана»: три старта подряд не прожили и минуты.
 $asleep ?= "72"
 $rest ?= "17"
 # есть ли провод INT1
@@ -60,4 +61,8 @@ sysbus.twi0.lsm Knock
 emulation RunFor "5"
 sysbus.twi0.lsm Freeze
 emulation RunFor $rest
+mach set "sensor"
+sysbus.gpio0.off Falls 3
+machine Reset
+emulation RunFor "1"
 quit

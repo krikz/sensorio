@@ -30,6 +30,9 @@ void power_push(uint16_t milliseconds);
  */
 int power_update(void);
 
+/* «Прошивка работает»: звать, когда прожила минуту. Трижды подряд не прожила - датчик в USB сам станет диском. */
+void power_healthy(void);
+
 /* Мигнуть столько раз. */
 void power_blink(uint8_t times);
 
