@@ -21,6 +21,13 @@ cargo build --release -p sensorio-device --target thumbv7em-none-eabihf   # дл
 zcat запись.csv.gz | cargo run --release -p sensorio-phone --bin listen -- --curve
 ```
 
+Тренер умеет и смотреть: позу видит камера, правила и слова — те же. Углы — построчно на вход, события — строками JSON на выход, вид строки —
+в [`watch.rs`](phone/src/bin/watch.rs):
+
+```sh
+камера | cargo run --release -p sensorio-phone --bin watch
+```
+
 ## Как это устроено
 
 1. **Ориентация** ([`fusion.rs`](motion/src/fusion.rs)). [VQF](https://github.com/dlaidig/vqf) (Laidig, Seel, 2023) в переносе на Rust

@@ -322,6 +322,22 @@ impl Trainer {
         &self.coach
     }
 
+    /// Смотреть со стороны: позу видит камера, углы готовы, и примерять нечего.
+    pub fn watching(sport: Sport) -> Self {
+        let mut trainer = Trainer::new(sport, Side::Left);
+        trainer.mounts = [Some(Mount::STRAIGHT); PLACES];
+        trainer.go(&[]);
+        trainer
+    }
+
+    /// Поза, какой её увидели: раз в 20 мс. Пока так — только приседания.
+    pub fn seen(&mut self, pose: Pose, tell: &mut dyn FnMut(Event)) {
+        self.pose = pose;
+        if self.sport == Sport::Squat {
+            self.lifting(pose.at_us, tell);
+        }
+    }
+
     /// Дойти до нынешнего времени телефона и рассказать, что было.
     pub fn run(&mut self, now_us: i64, tell: &mut dyn FnMut(Event)) {
         self.missing(now_us, tell);
