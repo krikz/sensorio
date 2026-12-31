@@ -157,6 +157,9 @@ const UPRIGHT: f32 = 0.7;
 const SQUATS: u8 = 3;
 const DOWN: f32 = 25.0;
 const RISEN: f32 = 10.0;
+/// На прямой голени наклонены не больше чем на столько градусов от привычного; каждый раз верим новому на такую долю.
+const NEARLY_FLAT: f32 = 25.0;
+const NEUTRAL_SHARE: f32 = 0.3;
 /// Числа поворота сглажены на столько секунд: снег трясёт ногу.
 const EASE_S: f32 = 0.1;
 /// Столько без поворотов — спуск кончился, мкс; поворотов меньше — и спуска не было.
@@ -188,6 +191,9 @@ pub struct Trainer {
     /// Приседает с одним телефоном в кармане: с какого времени он стоит спокойно и видели ли уже стойку.
     calm_us: Option<i64>,
     levelled: bool,
+    /// Как стоят голени на прямой, ° — и куда тело поворачивало только что.
+    neutral: f32,
+    went_left: bool,
 }
 
 impl Trainer {
@@ -211,6 +217,8 @@ impl Trainer {
             coach: Coach::new(sport),
             calm_us: None,
             levelled: false,
+            neutral: 0.0,
+            went_left: false,
         }
     }
 
@@ -436,6 +444,19 @@ impl Trainer {
         Some(sum / count as f32 * if toes_go_left { 1.0 } else { -1.0 })
     }
 
+    /// Кант: голени — от того, как они стоят, когда человек едет прямо. На примерке он стоял столбом, а едет, подогнув
+    /// колени, и голени смотрят вперёд: без поправки дуги на носках выходили бы длиннее, а на пятках — короче. Едет прямо —
+    /// это когда тело перестаёт поворачивать в одну сторону и вот-вот начнёт в другую.
+    fn edge(&mut self) -> Option<f32> {
+        let swing = self.swing()?;
+        let yaw = self.pose.yaw.unwrap_or_default();
+        if (yaw > 0.0) != self.went_left && (swing - self.neutral).abs() < NEARLY_FLAT {
+            self.neutral += NEUTRAL_SHARE * (swing - self.neutral);
+        }
+        self.went_left = yaw > 0.0;
+        Some(swing - self.neutral)
+    }
+
     fn riding(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
         // по голеням, пока хоть одна жива и примерена; потерялся пакет-другой — это не повод переходить на поворот тела
         let by_edge = [Place::LeftShank, Place::RightShank]
@@ -445,7 +466,7 @@ impl Trainer {
             self.by_edge = by_edge;
             self.turns = Some(Turns::new(if by_edge { BY_EDGE } else { BY_YAW }));
         }
-        let Some(swing) = (if by_edge { self.swing() } else { self.pose.yaw }) else { return };
+        let Some(swing) = (if by_edge { self.edge() } else { self.pose.yaw }) else { return };
         let now_marks = self.marks();
         let Some(turns) = &mut self.turns else { return };
         match turns.next(at_us, swing, STEP_US as f32 / 1e6) {

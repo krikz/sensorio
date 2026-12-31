@@ -6,12 +6,19 @@
 | crate | что в нём |
 |---|---|
 | [`motion`](motion/src) | пакет BLE, примерка датчиков, углы, повороты, приседания, правила подсказок |
+| [`phone`](phone/src/lib.rs) | половина для телефона: пакеты и его собственный датчик — внутрь, слова и повороты — наружу; вход для Андроида |
 | [`device`](device/src/lib.rs) | половина для датчика: отсчёт — в пакет; библиотека и [заголовок](device/include/sensorio.h) для прошивки на C |
 | [`sim`](sim/src) | человек с датчиками, которых ещё нет: движение — в показания LSM6DS3, в радио и в ядро |
 
 ```sh
 cargo test --release
 cargo build --release -p sensorio-device --target thumbv7em-none-eabihf   # для прошивки
+```
+
+Пришла запись из приложения — прослушать её нынешним ядром, с кривой или без:
+
+```sh
+zcat запись.csv.gz | cargo run --release -p sensorio-phone --bin listen -- --curve
 ```
 
 ## Как это устроено
