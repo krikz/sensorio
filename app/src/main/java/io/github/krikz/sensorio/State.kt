@@ -30,6 +30,8 @@ data class Worn(
     val place: Place? = null,
     val battery: Int? = null,
     val alive: Boolean = false,
+    /** Состояние из объявления, как есть: `firmware/src/link.c`. */
+    val told: Int = 0,
     val trouble: String? = null,
     /** Воткнут в USB: только такому можно менять прошивку. */
     val plugged: Boolean = false,
@@ -39,6 +41,17 @@ data class Worn(
 data class TurnRow(val left: Boolean, val side: String, val seconds: Float, val knee: Int?)
 
 data class Report(val say: String, val rows: List<String>)
+
+/** Проверка датчика: что просим сделать и сколько осталось, а под конец — что в порядке и что нет. */
+data class Check(
+    val name: String,
+    val ask: String,
+    val left: String = "",
+    val well: Boolean? = null,
+    val rows: List<Pair<Boolean, String>> = emptyList(),
+    /** Замеры одной строкой — прислать тому, кто чинит. */
+    val numbers: String = "",
+)
 
 /** Наклоны вперёд, °; не видно — `null`. */
 data class Figure(val shank: Float?, val thigh: Float?, val back: Float?)
@@ -57,6 +70,7 @@ data class State(
     val figure: Figure = Figure(null, null, null),
     val said: String = "",
     val report: Report? = null,
+    val check: Check? = null,
     val trouble: String? = null,
     /** Файлы последней записи, по частям. */
     val record: List<String> = emptyList(),

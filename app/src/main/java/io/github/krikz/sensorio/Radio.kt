@@ -36,7 +36,7 @@ import java.util.UUID
 class Radio(
     private val context: Context,
     private val work: Handler,
-    private val found: (address: String, name: String, battery: Int?, plugged: Boolean, trouble: String?) -> Unit,
+    private val found: (address: String, name: String, battery: Int?, state: Int) -> Unit,
     private val silent: (address: String) -> Unit,
     private val heard: (address: String, bytes: ByteArray, atUs: Long) -> Unit,
 ) {
@@ -49,6 +49,9 @@ class Radio(
 
     /** Чью прошивку меняем и кому сказать, вышло ли. */
     private var updating: Pair<String, (Boolean) -> Unit>? = null
+
+    /** Кого проверяем и кому нести всё, что он шлёт. */
+    private var examined: Pair<String, Doctor>? = null
     private var searching = false
     private var listening = false
 
@@ -74,6 +77,19 @@ class Radio(
         return listen()
     }
 
+    /** Проверять этот датчик: нести его позу, сырые отсчёты и силу сигнала. */
+    fun examine(address: String, doctor: Doctor) {
+        examined = address to doctor
+        listen()
+    }
+
+    /** Толкнуть моторчиком того, кого проверяем. */
+    fun push(ms: Int) {
+        val gatt = examined?.let { links[it.first] } ?: return
+        val motor = gatt.getService(SERVICE)?.getCharacteristic(PUSH) ?: return
+        gatt.put(motor, byteArrayOf(ms.toByte(), (ms shr 8).toByte()), BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+    }
+
     /** Позвать загрузчик датчика: плата станет на компьютере диском для новой прошивки. Не в USB — датчик откажет. */
     fun update(address: String, done: (well: Boolean) -> Unit) {
         val mine = address to done
@@ -93,6 +109,7 @@ class Radio(
 
     fun dropAll() {
         wanted.clear()
+        examined = null
         links.keys.toList().forEach(::leave)
         listen()
     }
@@ -111,13 +128,15 @@ class Radio(
             leave(address)
             silent(address)
         }
+        examined?.second?.lost()
+        examined = null
         listening = false
         listen()
     }
 
     /** Эфир нужен, пока ищем новых или не хватает своих. Лишний раз не дёргаем: пять запусков за полминуты — и молчит. */
     private fun listen(): Boolean {
-        val needed = searching || updating != null || wanted.any { it !in links }
+        val needed = searching || updating != null || examined?.let { it.first !in links } == true || wanted.any { it !in links }
         val scanner = adapter?.takeIf { allowed() && it.isEnabled }?.bluetoothLeScanner
         if (scanner == null) {
             listening = false
@@ -154,13 +173,13 @@ class Radio(
         val name = result.scanRecord?.deviceName ?: address.takeLast(5)
         // заряд и беды датчик пишет прямо в объявлении: подключаться ради них не нужно
         val told = result.scanRecord?.getManufacturerSpecificData(MAKER)?.takeIf { it.size >= 2 }
-        val state = told?.get(1)?.toInt() ?: 0
-        val trouble = if (state and NO_SENSOR != 0) "датчик движения не отвечает" else null
-        found(address, name, told?.get(0)?.toInt()?.takeIf { it in 1..100 }, state and PLUGGED != 0, trouble)
+        found(address, name, told?.get(0)?.toInt()?.takeIf { it in 1..100 }, told?.get(1)?.toInt()?.and(0xFF) ?: 0)
         if (address in links || joining != null) return
-        when (address) {
-            updating?.first -> join(result.device, Update(address))
-            in wanted -> join(result.device, Link(address))
+        val doctor = examined?.takeIf { it.first == address }?.second
+        when {
+            address == updating?.first -> join(result.device, Update(address))
+            doctor != null -> join(result.device, Visit(address, doctor))
+            address in wanted -> join(result.device, Link(address))
         }
     }
 
@@ -181,13 +200,8 @@ class Radio(
             val door = gatt.getService(SERVICE)?.getCharacteristic(DOOR)
             if (door == null) {
                 updated(address, false) // прошивка старше этой двери
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                gatt.writeCharacteristic(door, WORD, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
             } else {
-                @Suppress("DEPRECATION")
-                door.value = WORD
-                @Suppress("DEPRECATION")
-                gatt.writeCharacteristic(door)
+                gatt.put(door, WORD, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
             }
         }
 
@@ -195,8 +209,33 @@ class Radio(
             updated(address, status == BluetoothGatt.GATT_SUCCESS)
     }
 
-    /** Соединение с одним датчиком. Просьбы — по одной, следующая после ответа: иначе Андроид их теряет. */
-    private inner class Link(private val address: String) : BluetoothGattCallback() {
+    private fun BluetoothGatt.put(to: BluetoothGattCharacteristic, value: ByteArray, how: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            writeCharacteristic(to, value, how)
+        } else {
+            to.writeType = how
+            @Suppress("DEPRECATION")
+            to.value = value
+            @Suppress("DEPRECATION")
+            writeCharacteristic(to)
+        }
+    }
+
+    /**
+     * Соединение с датчиком, которого слушаем: на потоки [streams] подписываемся. Просьбы — по одной, следующая после
+     * ответа: иначе Андроид их теряет.
+     */
+    private abstract inner class Talk(protected val address: String, private vararg val streams: UUID) : BluetoothGattCallback() {
+        private var subscribed = 0
+
+        abstract fun take(from: UUID, value: ByteArray, atUs: Long)
+
+        /** Датчик слышно. */
+        protected open fun ready(gatt: BluetoothGatt) = Unit
+
+        /** Не вышло или ушёл. Соединения уже нет. */
+        protected abstract fun parted()
+
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, state: Int) {
             if (state == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 gatt.requestMtu(MTU)
@@ -209,14 +248,16 @@ class Radio(
             if (!gatt.discoverServices()) lost()
         }
 
-        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            val pose = gatt.getService(SERVICE)?.getCharacteristic(POSE)
-            val switch = pose?.getDescriptor(SWITCH)
-            if (pose == null || switch == null) {
+        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) = subscribe(gatt)
+
+        private fun subscribe(gatt: BluetoothGatt) {
+            val stream = gatt.getService(SERVICE)?.getCharacteristic(streams[subscribed])
+            val switch = stream?.getDescriptor(SWITCH)
+            if (stream == null || switch == null) {
                 lost()
                 return
             }
-            gatt.setCharacteristicNotification(pose, true)
+            gatt.setCharacteristicNotification(stream, true)
             val on = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 gatt.writeDescriptor(switch, on)
@@ -233,38 +274,92 @@ class Radio(
                 lost()
                 return
             }
+            if (++subscribed < streams.size) {
+                subscribe(gatt)
+                return
+            }
             if (joining == address) joining = null
+            ready(gatt)
             listen()
         }
 
-        /** Не вышло или ушёл: забыть соединение и ждать, пока датчик объявится снова. */
         private fun lost() {
             leave(address)
-            silent(address)
+            parted()
             listen()
         }
 
         override fun onCharacteristicChanged(gatt: BluetoothGatt, from: BluetoothGattCharacteristic, value: ByteArray) =
-            take(value)
+            came(from, value)
 
         @Deprecated("До Андроида 13")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, from: BluetoothGattCharacteristic) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
                 @Suppress("DEPRECATION")
-                take(from.value)
+                came(from, from.value)
             }
         }
 
-        private fun take(value: ByteArray) = heard(address, value.copyOf(), SystemClock.elapsedRealtimeNanos() / 1000)
+        private fun came(from: BluetoothGattCharacteristic, value: ByteArray) =
+            take(from.uuid, value.copyOf(), SystemClock.elapsedRealtimeNanos() / 1000)
+    }
+
+    /** Датчик, который надет: пропал — ждём, пока объявится снова. */
+    private inner class Link(address: String) : Talk(address, POSE) {
+        override fun take(from: UUID, value: ByteArray, atUs: Long) = heard(address, value, atUs)
+
+        override fun parted() = silent(address)
+    }
+
+    /** Датчик, который проверяем: кроме позы, нужны сырые отсчёты и сила сигнала. */
+    private inner class Visit(address: String, private val doctor: Doctor) : Talk(address, POSE, RAW) {
+        private val measure = object : Runnable {
+            override fun run() {
+                if (links[address]?.readRemoteRssi() == true) work.postDelayed(this, SIGNAL_MS)
+            }
+        }
+
+        override fun ready(gatt: BluetoothGatt) {
+            doctor.began()
+            work.post(measure)
+        }
+
+        override fun take(from: UUID, value: ByteArray, atUs: Long) = doctor.packet(from == RAW, value, atUs)
+
+        override fun onReadRemoteRssi(gatt: BluetoothGatt, dbm: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) doctor.signal(dbm)
+        }
+
+        override fun parted() {
+            work.removeCallbacks(measure)
+            examined = null
+            doctor.lost()
+        }
+    }
+
+    /** Кому нести всё, что шлёт датчик, пока его проверяют. */
+    interface Doctor {
+        /** Датчик слышно, дальше пойдут пакеты. */
+        fun began()
+
+        fun packet(raw: Boolean, bytes: ByteArray, atUs: Long)
+
+        fun signal(dbm: Int)
+
+        /** Соединение оборвалось или не вышло. */
+        fun lost()
     }
 
     private companion object {
         // те же, что в core/motion/src/packet.rs
         val SERVICE: UUID = UUID.fromString("5e4501a0-7c1e-4b5a-9a3d-0c6b7f5e2d10")
         val POSE: UUID = UUID.fromString("5e4501a1-7c1e-4b5a-9a3d-0c6b7f5e2d10")
+        val RAW: UUID = UUID.fromString("5e4501a2-7c1e-4b5a-9a3d-0c6b7f5e2d10")
+        val PUSH: UUID = UUID.fromString("5e4501a3-7c1e-4b5a-9a3d-0c6b7f5e2d10")
         val SWITCH: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         const val MTU = 247
         const val AGAIN_MS = 30_000L
+        const val SIGNAL_MS = 1_000L
 
         // firmware/src/link.c: слово целиком, чтобы не позвать загрузчик случайно
         val DOOR: UUID = UUID.fromString("5e4501a4-7c1e-4b5a-9a3d-0c6b7f5e2d10")
@@ -273,7 +368,5 @@ class Radio(
 
         // данные производителя, firmware/src/link.c: заряд, % и состояние
         const val MAKER = 0xFFFF
-        const val PLUGGED = 1
-        const val NO_SENSOR = 128
     }
 }

@@ -42,4 +42,20 @@ internal object Core {
     @JvmStatic external fun mounts(core: Long): FloatArray?
 
     @JvmStatic external fun wear(core: Long, saved: FloatArray)
+
+    // проверка одного датчика: своя ручка, те же правила
+
+    /** Проверить датчик; [state] — что он сказал о себе в объявлении. */
+    @JvmStatic external fun checkNew(state: Int, nowUs: Long): Long
+
+    @JvmStatic external fun checkFree(check: Long)
+
+    /** Пакет: поза или, если [raw], сырые отсчёты. */
+    @JvmStatic external fun checkPacket(check: Long, raw: Boolean, bytes: ByteArray, arrivedUs: Long)
+
+    /** Как громко телефон слышит датчик, дБм. */
+    @JvmStatic external fun checkSignal(check: Long, dbm: Int)
+
+    /** Что сказать человеку и сделать телефону, по строке JSON. */
+    @JvmStatic external fun checkRun(check: Long, nowUs: Long): String?
 }

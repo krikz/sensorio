@@ -29,6 +29,7 @@ class Trainer(private val context: Context) {
     private val pocket = PocketSensor(context, work, ::pocketMoved, ::pocketPressed)
     private val radio = Radio(context, work, ::found, ::silent, ::packet)
     private var core = 0L
+    private var check = 0L
     private var record: Recorder? = null
     private var example: BufferedReader? = null
 
@@ -72,6 +73,24 @@ class Trainer(private val context: Context) {
         }
     }
 
+    /** Проверить датчик: из-под паяльника он или упал — цел ли. */
+    fun check(address: String) {
+        work.post {
+            val one = screen.value.worn.find { it.address == address }
+            if (core != 0L || one == null || screen.value.check != null) return@post
+            screen.update { it.copy(check = Check(one.name, "Пошевели его, чтобы проснулся."), trouble = null) }
+            radio.examine(address, Checkup(one.told))
+        }
+    }
+
+    /** Хватит проверять, или уже прочли, чем кончилось. */
+    fun checked() {
+        work.post {
+            endCheck()
+            screen.update { it.copy(check = null) }
+        }
+    }
+
     /** Примерить датчики: постоять и трижды присесть. */
     fun fit() = begin(Stage.Fitting)
 
@@ -81,7 +100,7 @@ class Trainer(private val context: Context) {
     /** Показать на примере: записанная поездка с шестью датчиками. */
     fun example() {
         work.post {
-            if (core != 0L) return@post
+            if (core != 0L || check != 0L) return@post
             open(Sport.Board, true)
             example = Recorder.open(context.assets.open("example.rec")).also { it.readLine() }
             screen.update { it.copy(example = true, stage = Stage.Fitting) }
@@ -124,7 +143,7 @@ class Trainer(private val context: Context) {
 
     private fun begin(asked: Stage) {
         work.post {
-            if (core != 0L) return@post
+            if (core != 0L || check != 0L) return@post
             val now = screen.value
             val sensors = now.sensors
             val listens = now.phone != null && pocket.listen()
@@ -230,11 +249,16 @@ class Trainer(private val context: Context) {
         record?.pressure(atUs, hpa)
     }
 
-    private fun found(address: String, name: String, battery: Int?, plugged: Boolean, trouble: String?) {
+    private fun found(address: String, name: String, battery: Int?, state: Int) {
         if (screen.value.worn.none { it.address == address }) choose { it.copy(worn = it.worn + Worn(address, name)) }
         about(address) {
-            // отозвался — значит, диском уже побыл
-            it.copy(battery = battery?.let(::tidy), plugged = plugged, trouble = trouble, note = it.note.takeIf { note -> note != DISK })
+            it.copy(
+                battery = battery?.let(::tidy),
+                told = state,
+                plugged = state and PLUGGED != 0,
+                trouble = if (state and NO_SENSOR != 0) "датчик движения не отвечает" else null,
+                note = it.note.takeIf { note -> note != DISK }, // отозвался — значит, диском уже побыл
+            )
         }
     }
 
@@ -254,6 +278,61 @@ class Trainer(private val context: Context) {
         val battery = (told and 0xFF).takeIf { it <= 100 }?.let(::tidy) ?: one.battery
         if (!one.alive) screen.update { it.copy(trouble = null) }
         if (!one.alive || one.battery != battery) about(address) { it.copy(alive = true, battery = battery) }
+    }
+
+    // ------------------------------------------------------------------ проверка датчика
+
+    /** Датчик на приёме: всё, что шлёт, — ядру, просьбы ядра — на экран и моторчику. [told] — состояние из объявления. */
+    private inner class Checkup(private val told: Int) : Radio.Doctor {
+        private val step = object : Runnable {
+            override fun run() {
+                if (check == 0L) return
+                Core.checkRun(check, nowUs())?.lines()?.forEach(::heed)
+                if (check != 0L) work.postDelayed(this, STEP_MS)
+            }
+        }
+
+        override fun began() {
+            check = Core.checkNew(told, nowUs())
+            work.post(step)
+        }
+
+        override fun packet(raw: Boolean, bytes: ByteArray, atUs: Long) {
+            if (check != 0L) Core.checkPacket(check, raw, bytes, atUs)
+        }
+
+        override fun signal(dbm: Int) {
+            if (check != 0L) Core.checkSignal(check, dbm)
+        }
+
+        override fun lost() {
+            endCheck()
+            show { it.copy(ask = "Датчик пропал посреди проверки.", left = "", well = false) }
+        }
+
+        private fun heed(line: String) {
+            val wish = JSONObject(line)
+            val say = wish.optString("say")
+            when (wish.getString("is")) {
+                "ask" -> show { it.copy(ask = say, left = "") }
+                "left" -> show { it.copy(left = say) }
+                "push" -> radio.push(wish.getInt("ms"))
+                "checked" -> {
+                    val rows = wish.getJSONArray("rows")
+                    val told = List(rows.length()) { rows.getJSONObject(it).run { getBoolean("well") to getString("say") } }
+                    endCheck()
+                    show { it.copy(ask = say, left = "", well = wish.getBoolean("well"), rows = told, numbers = wish.getString("numbers")) }
+                }
+            }
+        }
+
+        private fun show(change: (Check) -> Check) = screen.update { it.copy(check = it.check?.let(change)) }
+    }
+
+    private fun endCheck() {
+        radio.dropAll()
+        Core.checkFree(check)
+        check = 0L
     }
 
     /** До пяти процентов: напряжение дрожит, и число на экране дрожало бы с ним. */
@@ -363,6 +442,10 @@ class Trainer(private val context: Context) {
         /** Чисел в посадке одного датчика. */
         const val MOUNT = 9
         const val STEP_MS = 100L
+
+        // состояние из объявления датчика, firmware/src/link.c
+        const val PLUGGED = 1
+        const val NO_SENSOR = 128
         const val DISK = "Стал диском на компьютере: брось на него новую прошивку"
         const val NOT_PLUGGED = "Не вышло: воткни датчик в компьютер и попробуй ещё раз"
     }
