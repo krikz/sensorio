@@ -31,6 +31,9 @@ data class Worn(
     val battery: Int? = null,
     val alive: Boolean = false,
     val trouble: String? = null,
+    /** Воткнут в USB: только такому можно менять прошивку. */
+    val plugged: Boolean = false,
+    val note: String? = null,
 )
 
 data class TurnRow(val left: Boolean, val side: String, val seconds: Float, val knee: Int?)

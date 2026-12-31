@@ -63,6 +63,14 @@ class Trainer(private val context: Context) {
         }
     }
 
+    /** Сменить прошивку: датчик станет на компьютере диском, а файл на него бросит человек. */
+    fun update(address: String) {
+        work.post {
+            about(address) { it.copy(note = "Зову загрузчик…") }
+            radio.update(address) { well -> about(address) { it.copy(note = if (well) DISK else NOT_PLUGGED) } }
+        }
+    }
+
     /** Примерить датчики: постоять и трижды присесть. */
     fun fit() = begin(Stage.Fitting)
 
@@ -213,9 +221,12 @@ class Trainer(private val context: Context) {
         record?.sample(atUs, place, gyro, accel)
     }
 
-    private fun found(address: String, name: String, battery: Int?, trouble: String?) {
+    private fun found(address: String, name: String, battery: Int?, plugged: Boolean, trouble: String?) {
         if (screen.value.worn.none { it.address == address }) choose { it.copy(worn = it.worn + Worn(address, name)) }
-        about(address) { it.copy(battery = battery?.let(::tidy), trouble = trouble) }
+        about(address) {
+            // отозвался — значит, диском уже побыл
+            it.copy(battery = battery?.let(::tidy), plugged = plugged, trouble = trouble, note = it.note.takeIf { note -> note != DISK })
+        }
     }
 
     private fun silent(address: String) = about(address) { it.copy(alive = false) }
@@ -343,5 +354,7 @@ class Trainer(private val context: Context) {
         /** Чисел в посадке одного датчика. */
         const val MOUNT = 9
         const val STEP_MS = 100L
+        const val DISK = "Стал диском на компьютере: брось на него новую прошивку"
+        const val NOT_PLUGGED = "Не вышло: воткни датчик в компьютер и попробуй ещё раз"
     }
 }

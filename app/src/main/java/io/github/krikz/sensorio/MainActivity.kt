@@ -32,6 +32,7 @@ class MainActivity : ComponentActivity() {
                     front = trainer::front,
                     pocket = trainer::pocket,
                     wear = trainer::wear,
+                    update = trainer::update,
                     search = { on -> if (on) askRadio.launch(radioRights()) else trainer.search(false) },
                     fit = { noticed(trainer::fit) },
                     go = { noticed(trainer::go) },
