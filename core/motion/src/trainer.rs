@@ -188,6 +188,11 @@ const NEARLY_FLAT: f32 = 25.0;
 const NEUTRAL_SHARE: f32 = 0.3;
 /// На столько секунд сглажены поворот и кант, когда ищем прямую.
 const SLOW_S: f32 = 0.5;
+/// Плуг: голени завалены друг к другу больше чем на столько градусов дольше стольких мкс — и помним об этом столько. У
+/// инструкторов в плуге между голенями 31–47°, а на параллельных — не больше 12.
+const WEDGE: f32 = 25.0;
+const WEDGE_HELD_US: i64 = 300_000;
+const WEDGE_KEPT_US: i64 = 10_000_000;
 /// Телефон в кармане: мельче такой доли своего обычного приседания — не приседание, %. И говорить об этом — не чаще, мкс.
 const A_SQUAT: f32 = 50.0;
 const HALF_US: i64 = 3_000_000;
@@ -237,6 +242,9 @@ pub struct Trainer {
     neutral: f32,
     went_left: bool,
     slow: [Smooth; 2],
+    /// С какого времени голени стоят плугом и когда это видели последний раз.
+    wedge_us: Option<i64>,
+    ploughed_us: i64,
 }
 
 impl Trainer {
@@ -270,6 +278,8 @@ impl Trainer {
             neutral: 0.0,
             went_left: false,
             slow: [Smooth::default(); 2],
+            wedge_us: None,
+            ploughed_us: i64::MIN / 2,
         }
     }
 
@@ -574,11 +584,25 @@ impl Trainer {
         Some(swing - self.neutral)
     }
 
+    /// Едет ли плугом. Лыжи тогда стоят на разных кантах, и по среднему двух голеней поворота не видно: видно его по тому,
+    /// как поворачивает тело.
+    fn ploughs(&mut self, at_us: i64) -> bool {
+        let shanks = self.pose.shank(Side::Left).zip(self.pose.shank(Side::Right));
+        let wedge = shanks.map_or(0.0, |(left, right)| left.right - right.right);
+        if self.sport != Sport::Ski || wedge < WEDGE {
+            self.wedge_us = None;
+        } else if at_us - *self.wedge_us.get_or_insert(at_us) >= WEDGE_HELD_US {
+            self.ploughed_us = at_us;
+        }
+        at_us - self.ploughed_us < WEDGE_KEPT_US
+    }
+
     fn riding(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
         // по голеням, пока хоть одна жива и примерена; потерялся пакет-другой — это не повод переходить на поворот тела
-        let by_edge = [Place::LeftShank, Place::RightShank]
-            .iter()
-            .any(|&place| self.mounts[place as usize].is_some() && self.tracks[place as usize].alive());
+        let by_edge = !self.ploughs(at_us)
+            && [Place::LeftShank, Place::RightShank]
+                .iter()
+                .any(|&place| self.mounts[place as usize].is_some() && self.tracks[place as usize].alive());
         if self.turns.is_none() || self.by_edge != by_edge {
             self.by_edge = by_edge;
             self.turns = Some(Turns::new(if by_edge { BY_EDGE } else { BY_YAW }));
@@ -598,6 +622,9 @@ impl Trainer {
                 let mut marks = self.deepest;
                 let last = self.last.filter(|last| last.side != turn.side && turn.from_us - last.to_us < LINKED_US);
                 marks[Mark::Arc as usize] = last.map(|last| 100.0 * turn.seconds() / last.seconds());
+                if !self.by_edge {
+                    marks[Mark::ShinGap as usize] = None; // едет плугом и сам это знает
+                }
                 self.last = Some(turn);
                 if self.run.turns() == 0 {
                     self.top_m = self.height.before();

@@ -38,11 +38,11 @@ pub enum Mark {
     Waist,
     /// Наклон спины вперёд.
     Back,
-    /// Голени вперёд: давит ли человек в язык ботинка.
-    Shin,
+    /// Куда ушёл вес с середины стоп, см: вперёд — плюс.
+    Weight,
     /// Насколько голени стоят не вместе.
     ShinGap,
-    /// Поднята рука: задняя на доске, любая — на лыжах.
+    /// Поднята рука: на доске — задняя, на лыжах — та, что ниже.
     Arm,
     /// Бедро от стойки: 90 — параллельно полу.
     Thigh,
@@ -55,8 +55,17 @@ pub const MARKS: usize = 9;
 /// Числа одного момента.
 pub type Marks = [Option<f32>; MARKS];
 
-const ALL: [Mark; MARKS] =
-    [Mark::Knee, Mark::KneeGap, Mark::Waist, Mark::Back, Mark::Shin, Mark::ShinGap, Mark::Arm, Mark::Thigh, Mark::Arc];
+const ALL: [Mark; MARKS] = [
+    Mark::Knee,
+    Mark::KneeGap,
+    Mark::Waist,
+    Mark::Back,
+    Mark::Weight,
+    Mark::ShinGap,
+    Mark::Arm,
+    Mark::Thigh,
+    Mark::Arc,
+];
 
 /// Все числа позы. `front` — какая нога впереди на доске.
 pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
@@ -67,11 +76,11 @@ pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
         Mark::KneeGap => gap(&|side| pose.knee(side)),
         Mark::Waist => pose.waist(),
         Mark::Back => pose.back(),
-        Mark::Shin => both(&|side| Some(pose.shank(side)?.forward)),
+        Mark::Weight => pose.weight().filter(|_| sport == Sport::Ski), // мерка — жёсткий ботинок
         Mark::ShinGap => gap(&|side| Some(pose.shank(side)?.right)),
         Mark::Arm if sport == Sport::Board => pose.arm(front.other()),
         Mark::Arm => match (pose.arm(Side::Left), pose.arm(Side::Right)) {
-            (Some(left), Some(right)) => Some(left.max(right)),
+            (Some(left), Some(right)) => Some(left.min(right)),
             (one, other) => one.or(other),
         },
         Mark::Thigh => both(&|side| Some(-pose.thigh(side)?.forward)),
@@ -121,11 +130,14 @@ pub const BOARD: &[Rule] = &[
     rule("дуга на носках", When::Toe, Mark::Arc, Need::AtLeast(60.0), "На носках держи дольше.", "Дуги ровные."),
 ];
 
+/// Пороги — по двенадцати инструкторам, снятым на склоне (`sim/tests/ski.rs`): ни в одном виде поворотов тренер их не
+/// одёргивает. Руки — «кисти чуть выше пояса, локти не дальше груди» (PSIA, США): предплечье лежит почти ровно. Дуги — по
+/// 1676 парам поворотов SkiC-LSTM: у умеющих короче трёх пятых прошлой одна из двадцати.
 pub const SKI: &[Rule] = &[
-    rule("голени вперёд", When::Turn, Mark::Shin, Need::AtLeast(2.0), "Голенью в ботинок.", "Да, стоишь впереди."),
-    rule("ноги вместе", When::Turn, Mark::ShinGap, Need::AtMost(12.0), "Обе ноги на кант.", "Ноги идут вместе."),
-    rule("колени", When::Turn, Mark::Knee, Need::AtLeast(15.0), "Мягче колени.", "Колени работают."),
-    rule("руки", When::Turn, Mark::Arm, Need::AtMost(70.0), "Руки ниже и вперёд.", "Руки на месте."),
+    rule("вес впереди", When::Turn, Mark::Weight, Need::AtLeast(-20.0), "Голенью в ботинок.", "Да, стоишь впереди."),
+    rule("ноги вместе", When::Turn, Mark::ShinGap, Need::AtMost(20.0), "Обе ноги на кант.", "Ноги идут вместе."),
+    rule("колени", When::Turn, Mark::Knee, Need::AtLeast(10.0), "Мягче колени.", "Колени работают."),
+    rule("руки", When::Turn, Mark::Arm, Need::AtLeast(55.0), "Руки вперёд.", "Руки на месте."),
     rule("дуга влево", When::Left, Mark::Arc, Need::AtLeast(60.0), "Влево веди дольше.", "Дуги ровные."),
     rule("дуга вправо", When::Right, Mark::Arc, Need::AtLeast(60.0), "Вправо веди дольше.", "Дуги ровные."),
 ];

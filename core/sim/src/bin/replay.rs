@@ -30,6 +30,7 @@ fn read(path: &str) -> Vec<(f64, Angles)> {
                     yaw,
                     speed: [ahead, aside],
                     shake,
+                    ..Angles::default()
                 },
             )
         })

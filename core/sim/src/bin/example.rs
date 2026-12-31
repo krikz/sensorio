@@ -36,6 +36,7 @@ fn ride(second: f64) -> Angles {
         yaw: -(9.81 * (0.8 * lean).to_radians().tan() / 9.0).to_degrees(),
         speed: [0.0, 9.0 * going],
         shake: 0.6 * going,
+        ..Angles::default()
     }
 }
 

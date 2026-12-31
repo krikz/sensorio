@@ -18,6 +18,8 @@ pub struct Angles {
     pub chest: f64,
     pub arm: [f64; 2],
     pub right: f64,
+    /// Насколько каждая нога завалена вправо сильнее спины: на лыжах ложатся ноги, а плечи — почти нет.
+    pub legs: [f64; 2],
     /// Поворот на месте, °/с, влево — плюс.
     pub yaw: f64,
     /// Скорость вперёд и влево, м/с: в повороте тянет наружу. Доска под человеком едет боком, лыжи — прямо.
@@ -42,6 +44,7 @@ impl Angles {
             chest: mix(self.chest, other.chest),
             arm: pair(self.arm, other.arm),
             right: mix(self.right, other.right),
+            legs: pair(self.legs, other.legs),
             yaw: mix(self.yaw, other.yaw),
             speed: pair(self.speed, other.speed),
             shake: mix(self.shake, other.shake),
@@ -63,24 +66,27 @@ impl Angles {
 
     /// Крен вправо: руки висят сами по себе.
     fn aside(&self, place: Place) -> f64 {
-        if matches!(place, Place::LeftArm | Place::RightArm) {
-            0.0
-        } else {
-            self.right
+        match place {
+            Place::LeftArm | Place::RightArm => 0.0,
+            Place::LeftShank | Place::LeftThigh => self.right + self.legs[0],
+            Place::RightShank | Place::RightThigh => self.right + self.legs[1],
+            Place::Pelvis | Place::Chest => self.right,
         }
     }
 
     /// Где датчик над доской, м: вдоль костей, снизу вверх.
     fn stand(&self, place: Place) -> [f64; 3] {
-        let bone = |angle: f64, length: f64| turn(self.aside(Place::Pelvis), angle, [0.0, 0.0, length]);
-        let add = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
         let side = usize::from(matches!(place, Place::RightShank | Place::RightThigh));
-        let shin = |length| bone(self.shank[side], length);
+        let leg = |angle: f64, length: f64| turn(self.right + self.legs[side], angle, [0.0, 0.0, length]);
+        let back = |angle: f64, length: f64| turn(self.right, angle, [0.0, 0.0, length]);
+        let add = |a: [f64; 3], b: [f64; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+        let shin = |length| leg(self.shank[side], length);
+        let hip = || add(shin(0.45), leg(self.thigh[side], 0.45));
         match place {
             Place::LeftShank | Place::RightShank => shin(0.25),
-            Place::LeftThigh | Place::RightThigh => add(shin(0.45), bone(self.thigh[side], 0.25)),
-            Place::Pelvis => add(add(shin(0.45), bone(self.thigh[side], 0.45)), bone(self.pelvis, 0.05)),
-            _ => add(add(shin(0.45), bone(self.thigh[side], 0.45)), bone(self.chest, 0.4)),
+            Place::LeftThigh | Place::RightThigh => add(shin(0.45), leg(self.thigh[side], 0.25)),
+            Place::Pelvis => add(hip(), back(self.pelvis, 0.05)),
+            _ => add(hip(), back(self.chest, 0.4)),
         }
     }
 }

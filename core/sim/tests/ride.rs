@@ -24,6 +24,7 @@ fn carving(heel: impl Fn(f64) -> f64) -> impl Fn(f64) -> Angles {
             yaw: -(pull / speed).to_degrees(),
             speed: [0.0, speed],
             shake: 0.7,
+            ..Angles::default()
         }
     }
 }
