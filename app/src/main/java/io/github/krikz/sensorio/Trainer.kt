@@ -2,6 +2,7 @@ package io.github.krikz.sensorio
 
 import android.content.Context
 import android.location.Location
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -34,9 +35,13 @@ class Trainer(private val context: Context) {
         record?.spot(atUs, spot)
         screen.update { it.copy(trip = trip) }
     }
+    /** Путь за день — и тот, что сейчас пишется: у примера он свой. */
+    private val track = Track()
+    private var drawn = track
     private var core = 0L
     private var check = 0L
     private var record: Recorder? = null
+    private var chargedUs = 0L
     private var example: BufferedReader? = null
 
     /** Кто надет — битами по порядку мест. */
@@ -57,6 +62,20 @@ class Trainer(private val context: Context) {
     fun mapped(on: Boolean, allowed: Boolean) {
         choose { it.copy(mapped = on && allowed) }
         screen.update { it.copy(trouble = if (on && !allowed) "Без места карты не будет: разреши его в настройках." else null) }
+    }
+
+    /** Показать сегодняшний спуск ещё раз: его путь помним, пока приложение живо. */
+    fun look(one: Descent) {
+        work.post {
+            fun us(ms: Long) = nowUs() - (System.currentTimeMillis() - ms) * 1000
+            val slope = track.between(us(one.fromMs), us(one.toMs))
+            val number = screen.value.day.descents.indexOf(one) + 1
+            val say = "$number-й спуск: ${counted(one.turns, "поворот", "поворота", "поворотов")}, ${one.drop} м вниз"
+            screen.update {
+                if (slope == null) it.copy(trouble = "Путь этого спуска не записан.") else
+                    it.copy(trouble = null, report = Report(say, emptyList(), slope))
+            }
+        }
     }
 
     fun lesson(on: Boolean) {
@@ -118,6 +137,7 @@ class Trainer(private val context: Context) {
     fun example() {
         work.post {
             if (core != 0L || check != 0L) return@post
+            drawn = Track()
             open(Sport.Board, true)
             example = Recorder.open(context.assets.open("example.rec")).also { it.readLine() }
             screen.update { it.copy(example = true, stage = Stage.Fitting) }
@@ -173,6 +193,7 @@ class Trainer(private val context: Context) {
                 screen.update { it.copy(trouble = "Слушать некого: положи телефон в карман или надень датчики.") }
                 return@post
             }
+            drawn = track
             open(now.sport, now.leftFront)
             val stance = if (now.leftFront) "левая" else "правая"
             val lesson = if (now.lesson) ", урок" else ""
@@ -182,6 +203,7 @@ class Trainer(private val context: Context) {
             }
             PocketService.start(context)
             if (now.mapped && now.sport != Sport.Squat) way.listen()
+            chargedUs = 0L
             worn = sensors.keys.fold(0) { bits, place -> bits or (1 shl place.ordinal) }
             val known = mounts(sensors)
             thenGo = asked == Stage.Going
@@ -279,9 +301,11 @@ class Trainer(private val context: Context) {
 
     private fun placed(atUs: Long, spot: Location) {
         if (core == 0L) return
-        val metres = if (spot.hasAltitude()) spot.altitude.toFloat() else Float.NaN
+        val high = if (spot.hasAltitude()) spot.altitude.toFloat() else Float.NaN
         val closeM = if (spot.hasVerticalAccuracy()) spot.verticalAccuracyMeters else Float.NaN
-        Core.placed(core, atUs, metres, closeM, if (spot.hasSpeed()) spot.speed else Float.NaN)
+        val speed = if (spot.hasSpeed()) spot.speed else Float.NaN
+        Core.placed(core, atUs, high, closeM, speed)
+        drawn.passed(atUs, spot.latitude, spot.longitude, high, closeM, speed)
     }
 
     private fun found(address: String, name: String, battery: Int?, state: Int) {
@@ -381,8 +405,16 @@ class Trainer(private val context: Context) {
             if (core == 0L) return
             advance(nowUs())
             keepHearing()
+            if (nowUs() - chargedUs > CHARGE_US) charge()
             work.postDelayed(this, STEP_MS)
         }
+    }
+
+    /** Заряд — в запись: видно, сколько тренировка стоит батарее. */
+    private fun charge() {
+        chargedUs = nowUs()
+        val battery = context.getSystemService(BatteryManager::class.java)
+        record?.charge(chargedUs, battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
     }
 
     private fun keepHearing() {
@@ -427,6 +459,10 @@ class Trainer(private val context: Context) {
                     Core.packet(core, place.toInt(), Recorder.bytes(hex), atUs)
                     advance(atUs)
                 }
+                "L" -> {
+                    val told = rest.split(",").map { it.toDouble() }
+                    drawn.passed(atUs, told[0], told[1], told[2].toFloat(), told[6].toFloat(), told[3].toFloat())
+                }
                 "C" -> {
                     val what = rest.substringBefore(' ')
                     worn = rest.substringAfter(' ', "0").toInt()
@@ -462,10 +498,11 @@ class Trainer(private val context: Context) {
             }
             "run", "descent" -> {
                 val rows = told.getJSONArray("rows")
-                val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) })
+                val slope = drawn.between(told.getLong("from_us"), told.getLong("to_us"))
+                val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) }, slope)
                 screen.update { it.copy(report = report, turns = emptyList()) }
                 if (told.getBoolean("aloud")) voice.say(report.say) // на «Стоп» — только весь спуск, без последнего куска
-                if (example == null) today(told, stopped)
+                if (example == null) today(told, slope, stopped)
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
             "fitted" -> {
@@ -481,13 +518,15 @@ class Trainer(private val context: Context) {
     }
 
     /** Проехал отрезок или уехал на подъёмнике — в сегодняшний счёт. Нажал «Стоп» — ещё не уехал: может, поедет дальше. */
-    private fun today(told: JSONObject, stopped: Boolean) {
+    private fun today(told: JSONObject, slope: Slope?, stopped: Boolean) {
         fun clock(us: Long) = System.currentTimeMillis() - (nowUs() - us) / 1000
         val day = screen.value.day
         val now = when {
             told.getString("is") == "run" && told.getBoolean("sure") -> {
-                val piece = Descent(clock(told.getLong("from_us")), clock(told.getLong("to_us")), told.getInt("turns"))
-                day.rode(piece, LocalDate.now())
+                val (from, to) = clock(told.getLong("from_us")) to clock(told.getLong("to_us"))
+                val high = slope?.run { low.toInt()..top.toInt() } ?: IntRange.EMPTY
+                val fastest = ((slope?.fastest ?: 0f) * 3.6f).toInt()
+                day.rode(Descent(from, to, told.getInt("turns"), high, fastest), LocalDate.now())
             }
             told.getString("is") == "descent" && !stopped -> day.lifted()
             else -> return
@@ -506,6 +545,7 @@ class Trainer(private val context: Context) {
         /** Чисел в посадке одного датчика. */
         const val MOUNT = 9
         const val STEP_MS = 100L
+        const val CHARGE_US = 300_000_000L
 
         /**
          * Ровная дуга на пятках: на входе трясёт против прошлой, на носках, не сильнее, %. В первый день на склоне такими были две мягких дуги

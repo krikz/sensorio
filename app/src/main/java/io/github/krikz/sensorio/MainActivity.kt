@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
                     pocket = trainer::pocket,
                     lesson = trainer::lesson,
                     mapped = { on -> if (on) askPlace.launch(PLACE) else trainer.mapped(false, true) },
+                    look = trainer::look,
                     wear = trainer::wear,
                     update = trainer::update,
                     check = trainer::check,

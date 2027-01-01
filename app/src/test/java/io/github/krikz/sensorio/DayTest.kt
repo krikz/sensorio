@@ -28,6 +28,17 @@ class DayTest {
         assertEquals(1, short.done)
     }
 
+    /** Что видели спутники: между кусками он сползал, и это тоже вниз. */
+    @Test
+    fun theMetresAddUp() {
+        val pieces = listOf(Descent(minute(0), minute(2), 30, 2000..2250, 40), Descent(minute(3), minute(5), 20, 1670..1970, 57))
+        val day = pieces.fold(Day(today)) { day, piece -> day.rode(piece, today) }.lifted().rode(20, 22, 10)
+        assertEquals(listOf(Descent(minute(0), minute(5), 50, 1670..2250, 57), Descent(minute(20), minute(22), 10)), day.descents)
+        assertEquals(580, day.drop)
+        assertEquals(day, Day.read(day.saved(), today))
+        assertEquals(listOf(Descent(5, 9, 3)), Day.read("$today true\n5 9 3", today).descents) // записано прошлой версией
+    }
+
     @Test
     fun theDayOutlivesTheApp() {
         val day = Day(today).rode(0, 2, 30).rode(12, 14, 20)

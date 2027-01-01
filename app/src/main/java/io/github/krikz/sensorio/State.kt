@@ -41,7 +41,7 @@ data class Worn(
 
 data class TurnRow(val left: Boolean, val side: String, val seconds: Float, val knee: Int?)
 
-data class Report(val say: String, val rows: List<String>)
+data class Report(val say: String, val rows: List<String>, val slope: Slope? = null)
 
 /** Проверка датчика: что просим сделать и сколько осталось, а под конец — что в порядке и что нет. */
 data class Check(
