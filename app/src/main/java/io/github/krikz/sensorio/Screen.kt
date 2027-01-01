@@ -349,7 +349,7 @@ private fun Today(day: Day, look: (Descent) -> Unit) {
         day.descents.withIndex().reversed().forEach { (number, one) ->
             val began = Instant.ofEpochMilli(one.fromMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("H:mm"))
             val minutes = ((one.toMs - one.fromMs) / 60_000f).roundToInt().coerceAtLeast(1)
-            val seen = if (one.drop > 0) ", ${one.drop} м вниз, до ${one.fastest} км/ч" else ""
+            val seen = (if (one.drop > 0) ", ${one.drop} м вниз" else "") + if (one.fastest > 0) ", до ${one.fastest} км/ч" else ""
             val words = "${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}$seen"
             Words(words, Mist, 16.sp, Modifier.fillMaxWidth().clickable(role = Role.Button) { look(one) }.padding(vertical = 3.dp))
         }
