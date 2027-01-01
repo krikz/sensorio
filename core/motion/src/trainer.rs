@@ -11,7 +11,10 @@ use crate::math::{degrees, Quat, Smooth};
 use crate::packet;
 use crate::rough::Rough;
 use crate::snow::{Slides, Snow};
-use crate::turns::{Now, Rep, Reps, Sight, Turn, Turns, BY_EDGE, BY_EYE, BY_KNEE, BY_THIGH, BY_YAW, BY_YAW_BLIND};
+use crate::sway::{Sway, Wobble};
+use crate::turns::{
+    Now, Rep, Reps, Sight, Turn, Turns, BY_BODY, BY_BODY_BLIND, BY_EDGE, BY_EYE, BY_KNEE, BY_THIGH, LEAN,
+};
 
 /// Шаг позы и насколько она отстаёт, мкс.
 const STEP_US: i64 = 20_000;
@@ -129,6 +132,8 @@ pub struct Run {
     /// Сколько раз повернул не туда же, куда в прошлый раз, — и самая длинная цепочка таких поворотов без перерыва.
     pub swaps: u16,
     pub chain: u16,
+    /// Сколько поворотов, в которых тело качалось, но не в поворот.
+    pub astray: u16,
     /// Насколько спустился, м; барометра в телефоне нет — пусто.
     pub drop_m: Option<f32>,
     pub reps: u16,
@@ -145,6 +150,8 @@ pub struct Arcs {
     pub seconds: f32,
     /// Насколько трясло, g: сумма по поворотам.
     pub rough: f32,
+    /// Насколько в среднем заваливался, °; не видно — пусто.
+    pub lean: Option<f32>,
 }
 
 impl Run {
@@ -158,7 +165,7 @@ impl Run {
         self.chain >= CHAIN || self.turns() >= RUN_TURNS && 4 * self.swaps >= 3 * (self.turns() - 1)
     }
 
-    fn add(&mut self, turn: &Turn) {
+    fn add(&mut self, turn: &Turn, lean: Option<f32>) {
         if self.turns() == 0 {
             self.from_us = turn.from_us;
         }
@@ -167,6 +174,14 @@ impl Run {
         arcs.count += 1;
         arcs.seconds += turn.seconds();
         arcs.rough += turn.rough.unwrap_or_default();
+        match lean {
+            Some(lean) if lean > 0.0 => {
+                let count = f32::from(arcs.count);
+                arcs.lean = Some(arcs.lean.map_or(lean, |mean| mean + (lean - mean) / count));
+            }
+            Some(_) => self.astray += 1,
+            None => {}
+        }
     }
 }
 
@@ -221,10 +236,16 @@ const OVER_US: i64 = 12_000_000;
 const RUN_TURNS: u16 = 4;
 /// Столько поворотов подряд, то туда, то сюда, бывает только на спуске.
 const CHAIN: u16 = 10;
+/// Завал — число, только когда он ходит вместе с поворотом хотя бы настолько ровно. А качается шире стольких градусов, да не в
+/// поворот, — значит, толкается ногой или идёт.
+const LEANS: f32 = 0.5;
+const WOBBLES: f32 = 5.0;
 /// Пока не ясно, едет ли он, повороты ждут: столько за это время и набирается.
 const EARLY: usize = 16;
 /// Дуги сравниваем, если вторая началась сразу за первой, мкс.
 const LINKED_US: i64 = 1_500_000;
+/// Датчик молчал дольше — начатый поворот уже не тот, мкс.
+const LOST_US: i64 = 1_000_000;
 
 pub struct Trainer {
     sport: Sport,
@@ -261,6 +282,14 @@ pub struct Trainer {
     /// Высота по барометру телефона — и с какой начат спуск, м.
     height: Height,
     top_m: Option<f32>,
+    /// Кто говорит за всё тело и насколько оно завалилось в поворот; когда это было видно последний раз.
+    middle: Option<Place>,
+    sway: Sway,
+    /// Как оно качается сейчас и наибольший завал за нынешний поворот, °, — влево и вправо: на входе в дугу тело ещё лежит на прошлой стороне.
+    wobble: Wobble,
+    leaned: [f32; 2],
+    last_lean: Option<f32>,
+    seen_us: i64,
     /// Едет ли по снегу — по тряске телефона, и повороты, которые ждут ответа.
     snow: Snow,
     early: [Option<(Turn, Marks)>; EARLY],
@@ -306,6 +335,12 @@ impl Trainer {
             run: Run::default(),
             height: Height::default(),
             top_m: None,
+            middle: None,
+            sway: Sway::default(),
+            wobble: Wobble::default(),
+            leaned: [0.0; 2],
+            last_lean: None,
+            seen_us: i64::MIN / 2,
             snow: Snow::default(),
             early: [None; EARLY],
             rough: Rough::default(),
@@ -481,7 +516,11 @@ impl Trainer {
         // поворачивается всё тело: курс берём у того, кто ближе к середине
         let middle =
             [Place::Pelvis, Place::Chest, Place::LeftThigh, Place::RightThigh, Place::LeftShank, Place::RightShank];
-        self.pose.yaw = middle.iter().find_map(|&place| self.tracks[place as usize].yaw(at_us));
+        let seen = middle.iter().find_map(|&place| Some((place, self.tracks[place as usize].yaw(at_us)?)));
+        self.pose.yaw = seen.map(|(_, yaw)| yaw);
+        if let Some((place, _)) = seen.filter(|(place, _)| self.middle != Some(*place)) {
+            (self.middle, self.sway) = (Some(place), Sway::default()); // другой датчик и лежит иначе
+        }
         let worn = core::array::from_fn(|place| turns[place].filter(|_| self.worn[place]));
         match self.stage {
             Stage::Idle => {}
@@ -652,6 +691,19 @@ impl Trainer {
         at_us - self.ploughed_us < WEDGE_KEPT_US
     }
 
+    /// Поворот одним числом, влево — плюс: как поворачивает тело и насколько при этом завалилось.
+    fn body(&mut self, at_us: i64) -> Option<f32> {
+        let yaw = self.pose.yaw?;
+        let up = self.tracks[self.middle? as usize].at(at_us)?.up();
+        self.wobble = self.sway.next(up, yaw, STEP_US as f32 / 1e6);
+        let Wobble { into, over, sure, .. } = self.wobble;
+        if sure > LEANS {
+            let [left, right] = self.leaned;
+            self.leaned = [left.max(over), right.max(-over)];
+        }
+        Some(yaw + LEAN * into * sure)
+    }
+
     fn riding(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
         // по голеням, пока хоть одна жива и примерена; потерялся пакет-другой — это не повод переходить на поворот тела
         let by_edge = !self.ploughs(at_us)
@@ -662,8 +714,8 @@ impl Trainer {
         let slides = self.snow.slides(at_us);
         let sight = match slides {
             _ if by_edge => BY_EDGE,
-            Some(_) => BY_YAW,
-            None => BY_YAW_BLIND,
+            Some(_) => BY_BODY,
+            None => BY_BODY_BLIND,
         };
         let long = at_us - self.run.to_us >= OVER_US;
         let over = match slides {
@@ -675,7 +727,10 @@ impl Trainer {
             self.over(tell);
         }
         match self.rides(at_us) {
-            Slides::No => self.early = [None; EARLY],
+            Slides::No => {
+                self.early = [None; EARLY];
+                self.sway.forget();
+            }
             Slides::Maybe => {}
             Slides::Yes => {
                 for (turn, marks) in core::mem::take(&mut self.early).into_iter().flatten() {
@@ -683,14 +738,17 @@ impl Trainer {
                 }
             }
         }
-        let Some(swing) = (if by_edge { self.edge() } else { self.pose.yaw }) else { return };
+        let Some(swing) = (if by_edge { self.edge() } else { self.body(at_us) }) else { return };
+        if at_us - core::mem::replace(&mut self.seen_us, at_us) > LOST_US {
+            self.turns = None;
+        }
         let now_marks = self.marks();
         let turns = match &mut self.turns {
             Some((turns, by)) if *by == sight => turns,
             other => &mut other.insert((Turns::new(sight), sight)).0,
         };
         match turns.next(at_us, swing, STEP_US as f32 / 1e6) {
-            Now::Straight => {}
+            Now::Straight => self.leaned = [0.0; 2],
             Now::Turning { deeper } => {
                 if deeper {
                     self.deepest = now_marks;
@@ -699,6 +757,9 @@ impl Trainer {
             Now::Done(turn) => {
                 let turn = Turn { rough: self.rough.between(turn.from_us, turn.to_us), ..turn };
                 let mut marks = self.deepest;
+                let leaned = core::mem::take(&mut self.leaned)[turn.side as usize];
+                let seen = leaned > 0.0 || self.wobble.wide > WOBBLES;
+                marks[Mark::Lean as usize] = (seen && !self.by_edge).then_some(leaned);
                 if !self.by_edge {
                     marks[Mark::ShinGap as usize] = None; // едет плугом и сам это знает
                 }
@@ -721,6 +782,9 @@ impl Trainer {
         marks[Mark::Arc as usize] = linked.map(|last| 100.0 * turn.seconds() / last.seconds());
         marks[Mark::Rough as usize] =
             linked.and_then(|last| last.rough).zip(turn.rough).map(|(last, rough)| 100.0 * rough / last.max(1e-3));
+        let lean = marks[Mark::Lean as usize].filter(|lean| *lean > 0.0);
+        let leans = lean.zip(core::mem::replace(&mut self.last_lean, lean)).filter(|_| linked.is_some());
+        marks[Mark::LeanShare as usize] = leans.map(|(now, last)| 100.0 * now / last);
         self.last = Some(turn);
         if self.run.turns() == 0 {
             self.top_m = self.height.before();
@@ -728,7 +792,7 @@ impl Trainer {
         self.run.swaps += u16::from(other.is_some());
         self.chain = if linked.is_some() { self.chain + 1 } else { 1 };
         self.run.chain = self.run.chain.max(self.chain);
-        self.run.add(&turn);
+        self.run.add(&turn, marks[Mark::Lean as usize]);
         self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
         tell(Event::Turn(turn, marks));
         let side = match (self.sport, turn.side == self.front, turn.side) {
@@ -738,16 +802,22 @@ impl Trainer {
             (_, _, Side::Right) => When::Right,
         };
         // один телефон советует, только когда уже ясно, что это спуск
-        if self.by_edge || self.run.sure() {
+        if self.by_edge || self.descends() {
             if let Some(words) = self.coach.look(at_us, &[When::Turn, side], &marks) {
                 tell(Event::Say(words));
             }
         }
     }
 
+    /// Спуск это или он толкается ногой по ровному: дуги чередуются, а на доске в них ещё и заваливаются — толчок наклоняет как попало.
+    fn descends(&self) -> bool {
+        let astray = self.sport == Sport::Board && 2 * self.run.astray > self.run.turns();
+        self.run.sure() && !astray
+    }
+
     /// Спуск кончился — если он был.
     fn over(&mut self, tell: &mut dyn FnMut(Event)) {
-        if self.run.sure() {
+        if self.descends() {
             tell(Event::Run(self.summary()));
         }
         if self.run.turns() > 0 {

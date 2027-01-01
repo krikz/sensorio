@@ -174,6 +174,12 @@ mod tests {
         G * (1.0 + hiss)
     }
 
+    /// Гироскоп телефона в нагрудном кармане, верх — его ось y: дуги по две секунды, тело поворачивает до `yaw` °/с и заваливается на 15°.
+    fn swerve(second: f32, yaw: f32) -> [f32; 3] {
+        let (sin, cos) = (second * std::f32::consts::FRAC_PI_2).sin_cos();
+        [15.0 * std::f32::consts::FRAC_PI_2 * cos, yaw * sin, 0.0].map(f32::to_radians)
+    }
+
     /// Телефон в нагрудном кармане: человек поехал, с шестой секунды крутит связанные повороты, 2 с влево и 2 с вправо, и стоит.
     #[test]
     fn a_phone_in_the_pocket_counts_turns() {
@@ -183,11 +189,10 @@ mod tests {
         for step in 0..119 * 46 {
             // телефон обещал 100 отсчётов в секунду, а отдаёт 119
             let second = step as f32 / 119.0;
-            let turning = (6.0..30.0).contains(&second);
-            let yaw = if turning { 50.0 * ((second - 6.0) * std::f32::consts::FRAC_PI_2).sin() } else { 0.0 };
+            let gyro = if (6.0..30.0).contains(&second) { swerve(second - 6.0, 50.0) } else { [0.0; 3] };
             let at_us = 7_000_000 + (f64::from(step) * 1e6 / 119.0) as i64;
             let pull = if second < 30.0 { rough(step) } else { G };
-            phone.moved(Place::Chest, at_us, [0.0, yaw.to_radians(), 0.0], [0.0, pull, 0.0]); // карман: верх телефона — ось y
+            phone.moved(Place::Chest, at_us, gyro, [0.0, pull, 0.0]);
             if step % 12 == 0 {
                 for line in phone.run(at_us) {
                     let event: serde_json::Value = serde_json::from_str(&line).unwrap();
@@ -207,6 +212,31 @@ mod tests {
         assert!(said.starts_with("Двенадцать поворотов."), "{said}");
     }
 
+    /// На пятках ложится на тридцать градусов, на носках — на восемь: об этом и надо сказать.
+    #[test]
+    fn a_side_that_hardly_leans_is_told_about() {
+        let mut phone = Phone::new(Sport::Board, Side::Left);
+        phone.go(0);
+        let (mut said, mut before) = (Vec::new(), 0.0);
+        for step in 0..100 * 90 {
+            let phase = (step as f32 / 100.0 * std::f32::consts::PI / 1.5).sin(); // дуги по полторы секунды
+            let lean = phase * if phase > 0.0 { 30.0 } else { 8.0 };
+            let gyro = [(lean - before) * 100.0, 40.0 * phase, 0.0].map(f32::to_radians);
+            before = lean;
+            let at_us = 5_000_000 + i64::from(step) * 10_000;
+            phone.moved(Place::Chest, at_us, gyro, [0.0, rough(step), 0.0]);
+            if step % 10 == 0 {
+                let told =
+                    phone.run(at_us).into_iter().map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap());
+                said.extend(told.filter(|event| event["is"] == "say"));
+            }
+        }
+        assert!(!said.is_empty() && said.iter().all(|event| event["say"] == "На носках ложись смелее."), "{said:?}");
+        let total = phone.sum_up().unwrap();
+        println!("{total}");
+        assert!(total.contains("Над чем работать: завал на носках"), "{total}");
+    }
+
     /// Телефон в нагрудном кармане: сперва человека тянет в гору бугель, и он виляет по той же лыжне, потом едет вниз.
     #[test]
     fn swerving_behind_a_drag_lift_is_not_a_run() {
@@ -218,8 +248,8 @@ mod tests {
             let at_us = 5_000_000 + i64::from(step) * 10_000;
             // повороты по 2 с: с пятой по сороковую секунду — за бугелем, с пятидесятой по восьмидесятую — на склоне
             let turns = (5.0..41.0).contains(&second) || (50.0..82.0).contains(&second);
-            let yaw = if turns { 60.0 * (second * std::f32::consts::FRAC_PI_2).sin() } else { 0.0 };
-            phone.moved(Place::Chest, at_us, [0.0, yaw.to_radians(), 0.0], [0.0, rough(step), 0.0]);
+            let gyro = if turns { swerve(second, 60.0) } else { [0.0; 3] };
+            phone.moved(Place::Chest, at_us, gyro, [0.0, rough(step), 0.0]);
             if step % 20 == 0 {
                 let climbed = 1.5 * second.min(44.0);
                 let metres = 1900.0 + climbed - 1.5 * (second - 48.0).clamp(0.0, 36.0) + 0.2 * (second * 1.7).sin();

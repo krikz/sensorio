@@ -42,6 +42,7 @@ fn marks_json(marks: &Marks) -> String {
         ("thigh", Mark::Thigh),
         ("arc", Mark::Arc),
         ("rough", Mark::Rough),
+        ("lean", Mark::Lean),
     ];
     let rows = named.map(|(name, mark)| format!("\"{name}\":{}", number(marks[mark as usize])));
     format!("{{{}}}", rows.join(","))
@@ -66,7 +67,8 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             format!("{{\"is\":\"rep\",\"count\":{count},\"say\":\"{say}\",\"marks\":{}}}", marks_json(marks))
         }
         Event::Run(run) => {
-            let rows = rows(run, sport).map(|row| format!("\"{row}\"")).collect::<Vec<_>>();
+            let rows = rows(run, sport).chain(leans(run, sport, front));
+            let rows = rows.map(|row| format!("\"{row}\"")).collect::<Vec<_>>();
             format!("{{\"is\":\"run\",\"say\":\"{}\",\"rows\":[{}]}}", spoken(run, sport, front), rows.join(","))
         }
         Event::Misfit(place, why) => {
@@ -186,10 +188,15 @@ pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
             name(first.other()).1,
             seconds(arcs(first.other()))
         );
-        for side in [first, first.other()] {
-            if let Some(times) = rougher(arcs(side), arcs(side.other())) {
-                said += &format!(" {} трясёт {times} сильнее.", name(side).0);
-            }
+        let rough = [first, first.other()]
+            .into_iter()
+            .find_map(|side| rougher(arcs(side), arcs(side.other())).map(|times| (name(side).0, times)));
+        // длинного итога на ветру не дослушать: либо тряска, либо завал — на экране всё
+        if let Some((side, times)) = rough {
+            said += &format!(" {side} трясёт {times} сильнее.");
+        } else if let Some((one, other)) = arcs(first).lean.zip(arcs(first.other()).lean) {
+            let other = other.round() as u32;
+            said += &format!(" Завал {one:.0} и {other} {}.", counted(other, "градус", "градуса", "градусов"));
         }
     }
     let worst = sport
@@ -226,13 +233,28 @@ fn set(run: &Run) -> String {
     said
 }
 
+/// Насколько заваливался в каждую сторону — строками на экран.
+fn leans(run: &Run, sport: Sport, front: Side) -> impl Iterator<Item = String> {
+    let first = if sport == Sport::Board { front } else { Side::Left };
+    let (left, right) = (run.left.lean, run.right.lean);
+    [first, first.other()].into_iter().filter_map(move |side| {
+        let lean = if side == Side::Left { left } else { right }?;
+        let side = match side_name(side, sport, front) {
+            "пятки" => "на пятках",
+            "носки" => "на носках",
+            side => side,
+        };
+        Some(format!("завал {side}: {lean:.0}°"))
+    })
+}
+
 /// Итог по правилам — строками на экран.
 fn rows(run: &Run, sport: Sport) -> impl Iterator<Item = String> + '_ {
     sport
         .rules()
         .iter()
         .zip(run.kept)
-        .filter(|(_, (seen, _))| *seen > 0)
+        .filter(|(rule, (seen, _))| *seen > 0 && rule.mark != Mark::LeanShare) // завал — градусами, ниже
         .map(|(rule, (seen, good))| format!("{}: {good} из {seen}", rule.name))
 }
 
@@ -241,9 +263,12 @@ mod tests {
     use super::*;
     use sensorio_motion::body::PLACES;
 
+    fn arcs(count: u16, seconds: f32) -> Arcs {
+        Arcs { count, seconds, ..Arcs::default() }
+    }
+
     fn run() -> Run {
-        let arcs = |seconds| Arcs { count: 7, seconds, rough: 1.4 };
-        let mut run = Run { left: arcs(14.7), right: arcs(9.8), ..Run::default() };
+        let mut run = Run { left: arcs(7, 14.7), right: arcs(7, 9.8), ..Run::default() };
         run.kept[0] = (7, 2);
         run.kept[1] = (14, 13);
         run
@@ -259,8 +284,8 @@ mod tests {
         assert_eq!(
             spoken(
                 &Run {
-                    left: Arcs { count: 2, seconds: 4.0, rough: 0.9 },
-                    right: Arcs { count: 1, seconds: 1.0, rough: 0.1 },
+                    left: Arcs { rough: 0.9, ..arcs(2, 4.0) },
+                    right: Arcs { rough: 0.1, ..arcs(1, 1.0) },
                     ..Run::default()
                 },
                 Sport::Ski,
@@ -273,14 +298,26 @@ mod tests {
     #[test]
     fn a_rough_side_is_named() {
         let told = [1.8, 2.2, 2.8, 4.0].map(|rough| {
-            let rows = [rough, 1.4].map(|rough| Arcs { count: 7, seconds: 10.5, rough });
+            let rows = [rough, 1.4].map(|rough| Arcs { rough, ..arcs(7, 10.5) });
             spoken(&Run { left: rows[0], right: rows[1], ..Run::default() }, Sport::Board, Side::Left)
         });
-        let arcs = "Четырнадцать поворотов. На пятках дуга 1,5 секунды, на носках — 1,5 секунды.";
-        assert_eq!(told[0], arcs);
-        assert_eq!(told[1], format!("{arcs} На пятках трясёт в полтора раза сильнее."));
-        assert_eq!(told[2], format!("{arcs} На пятках трясёт вдвое сильнее."));
-        assert_eq!(told[3], format!("{arcs} На пятках трясёт намного сильнее."));
+        let plain = "Четырнадцать поворотов. На пятках дуга 1,5 секунды, на носках — 1,5 секунды.";
+        assert_eq!(told[0], plain);
+        assert_eq!(told[1], format!("{plain} На пятках трясёт в полтора раза сильнее."));
+        assert_eq!(told[2], format!("{plain} На пятках трясёт вдвое сильнее."));
+        assert_eq!(told[3], format!("{plain} На пятках трясёт намного сильнее."));
+    }
+
+    #[test]
+    fn the_lean_is_told_heels_first() {
+        let mut run = run();
+        (run.left.lean, run.right.lean) = (Some(31.6), Some(27.2));
+        let told = |sport, front| leans(&run, sport, front).collect::<Vec<_>>();
+        assert_eq!(told(Sport::Board, Side::Left), ["завал на пятках: 32°", "завал на носках: 27°"]);
+        assert_eq!(told(Sport::Board, Side::Right), ["завал на пятках: 27°", "завал на носках: 32°"]);
+        assert_eq!(told(Sport::Ski, Side::Left), ["завал влево: 32°", "завал вправо: 27°"]);
+        let said = spoken(&run, Sport::Board, Side::Right);
+        assert!(said.contains("на носках — 2,1 секунды. Завал 27 и 32 градуса. Над чем"), "{said}");
     }
 
     #[test]
