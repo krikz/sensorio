@@ -22,50 +22,49 @@ const G: f32 = 9.80665;
 /// За столько секунд телефон верит акселерометру: быстрее, чем датчики на ногах. Ему нужен не кант до градуса, а отвес,
 /// который не теряется; на записях настоящих спусков с 8 с он терялся, и треть поворотов вместе с ним.
 const TRUST_S: f32 = 3.0;
-/// По стольким микросекундам отсчётов меряем, как часто телефон их на самом деле отдаёт.
-const MEASURE_US: i64 = 1_000_000;
+/// Шаг, с которым телефон считает свой поворот, мкс.
+const STEP_US: i64 = 10_000;
 /// Молчал дольше — ориентация потеряна, начинаем заново.
 const SILENT_US: i64 = 300_000;
 
-/// Собственный датчик телефона: частоту система обещает одну, а отдаёт другую.
+/// Собственный датчик телефона. Просим сто отсчётов в секунду, а система отдаёт, как ей удобно: то 119, а включили камеру —
+/// сразу четыреста. Фильтру нужен ровный шаг, поэтому время режем сами, и в каждом шаге — среднее того, что на него пришлось.
 #[derive(Default)]
 struct Own {
     fusion: Option<Fusion>,
-    /// Какой частота оказалась.
-    rate: Option<f32>,
-    waiting: Vec<(i64, Sample)>,
     last_us: i64,
+    /// Начатый шаг: докуда он и что в нём уже набралось — отсчёты, умноженные на их доли шага.
+    until_us: i64,
+    sum: Sample,
 }
 
 impl Own {
-    /// Отсчёт — и повороты, которые стали известны: сразу после замера частоты — вся первая секунда разом.
+    /// Отсчёт — и повороты, которые стали известны.
     fn next(&mut self, at_us: i64, sample: Sample) -> Vec<(i64, Quat)> {
         if at_us <= self.last_us {
             return Vec::new();
         }
-        if at_us - self.last_us > SILENT_US {
-            (self.fusion, self.waiting) = (self.rate.map(Self::fusion), Vec::new());
-        }
-        self.last_us = at_us;
-        if let Some(fusion) = &mut self.fusion {
-            return vec![(at_us, fusion.next(sample))];
-        }
-        self.waiting.push((at_us, sample));
-        let span = at_us - self.waiting[0].0;
-        if span < MEASURE_US {
+        let silent = at_us - self.last_us > SILENT_US;
+        let Some(fusion) = self.fusion.as_mut().filter(|_| !silent) else {
+            let mut fusion = Fusion::trusting(1e6 / STEP_US as f32, TRUST_S);
+            fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
+            *self =
+                Own { fusion: Some(fusion), last_us: at_us, until_us: at_us + STEP_US, sum: Sample::default() };
             return Vec::new();
+        };
+        let mut known = Vec::new();
+        while self.last_us < at_us {
+            let to_us = at_us.min(self.until_us);
+            let share = (to_us - self.last_us) as f32 / STEP_US as f32;
+            self.sum.gyro = self.sum.gyro + sample.gyro * share;
+            self.sum.accel = self.sum.accel + sample.accel * share;
+            self.last_us = to_us;
+            if to_us == self.until_us {
+                known.push((to_us, fusion.next(core::mem::take(&mut self.sum))));
+                self.until_us += STEP_US;
+            }
         }
-        let rate = (self.waiting.len() - 1) as f32 * 1e6 / span as f32;
-        let mut fusion = Self::fusion(rate);
-        let known = self.waiting.drain(..).map(|(time, sample)| (time, fusion.next(sample))).collect();
-        (self.fusion, self.rate) = (Some(fusion), Some(rate));
         known
-    }
-
-    fn fusion(rate: f32) -> Fusion {
-        let mut fusion = Fusion::trusting(rate, TRUST_S);
-        fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
-        fusion
     }
 }
 

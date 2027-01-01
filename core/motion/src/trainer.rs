@@ -795,9 +795,12 @@ impl Trainer {
             }
             Slides::Maybe => {}
             Slides::Yes => {
-                for (turn, marks) in core::mem::take(&mut self.early).into_iter().flatten() {
-                    self.turned(at_us, turn, marks, tell);
-                }
+                let early = core::mem::take(&mut self.early);
+                if slides.is_some() {
+                    for (turn, marks) in early.into_iter().flatten() {
+                        self.turned(at_us, turn, marks, tell);
+                    }
+                } // а телефон замолк совсем — ехал ли тогда, уже не узнать
             }
         }
         let Some(swing) = (if by_edge { self.edge() } else { self.body(at_us) }) else { return };
