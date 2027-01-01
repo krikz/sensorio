@@ -30,6 +30,9 @@ def phrases() -> list:
     places = re.findall(r'Place::\w+ => "([^"]+)"', told)
     for words in re.findall(r'\\"say\\":\\"([^"\\]+\.)\\"', told):
         found += [words.replace("{}", place) for place in places] if "{}" in words else [words]
+    # прыжки: «Прыжок! Полсекунды в воздухе.» — до полутора секунд; дольше скажет голос системы
+    aloft = re.findall(r'"([^"]+)"', told[told.index("const ALOFT"):told.index("];", told.index("const ALOFT"))])
+    found += [f"{head} {long} в воздухе." for head in ("Прыжок!", "Рекорд!") for long in aloft]
     # счёт приседаний: «Раз», «Два» … «Тридцать»; дальше считает голос системы
     words = re.findall(r'"([А-Яа-яё]+)"', told[told.index("const WORDS"):told.index("match count {", told.index("const WORDS"))])
     found += ["Раз", *words[2:], "Двадцать", *(f"Двадцать {word.lower()}" for word in words[1:10]), "Тридцать"]
