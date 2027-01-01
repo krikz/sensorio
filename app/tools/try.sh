@@ -54,11 +54,16 @@ adb emu sensor set pressure 800 # две тысячи метров; постав
 adb shell pm grant $name android.permission.ACCESS_COARSE_LOCATION
 adb shell pm grant $name android.permission.ACCESS_FINE_LOCATION
 adb emu geo fix 40 43 2000
-press вверх
+press восьмёрка
+sleep 1
+words drill
+grep -q "С груди ног не видно" screens/drill.xml # телефон-то на груди
+press "в штанах"
 sleep 1
 shot 7-drill
 words drill
-grep -q "С груди ног не видно" screens/drill.xml # телефон-то на груди
+if grep -q "С груди ног не видно" screens/drill.xml; then exit 1; fi
+press "на груди"
 press пятки
 press "Показать тренеру[^\"]*" # карвинг видно со спутниками: путь включится сам
 sleep 1
