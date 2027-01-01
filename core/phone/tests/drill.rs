@@ -3,7 +3,7 @@
 
 use sensorio::Phone;
 use sensorio_motion::body::{Place, Side};
-use sensorio_motion::coach::{Drill, Sport, CARVE, DOWN, UP};
+use sensorio_motion::coach::{Drill, Sport, CARVE, DOWN, EIGHT, UP};
 use sensorio_sim::{Angles, Dice, Flaws, Ride};
 
 /// До спуска стоит столько секунд, дуга длится столько, и едет он столько метров в секунду; телефон меряет столько раз в секунду.
@@ -17,13 +17,15 @@ const G: f32 = 9.80665;
 struct Rider {
     /// Насколько колено на смене канта согнуто больше, чем в дуге, °; разогнуто — минус.
     work: f64,
+    /// На сколько градусов бедро ходит вдоль доски: в начале дуги к носу, к концу к хвосту; наоборот — минус.
+    eight: f64,
     /// Ширина дуги, м.
     radius: f64,
     /// Где телефон.
     place: Place,
 }
 
-const PLAIN: Rider = Rider { work: 0.0, radius: 11.5, place: Place::Pelvis };
+const PLAIN: Rider = Rider { work: 0.0, eight: 0.0, radius: 11.5, place: Place::Pelvis };
 
 impl Rider {
     /// События спуска в сорок пять дуг.
@@ -46,6 +48,8 @@ impl Rider {
                 // впереди левая: к носкам — вправо
                 yaw: -turned * std::f64::consts::PI / 2.0 / ARC_S * (phase - 0.3).sin(),
                 speed: [0.0, SPEED],
+                // нос слева, и крен вправо — это к хвосту
+                legs: [-self.eight * (2.0 * phase).sin(); 2],
                 shake: 0.7,
                 ..Angles::default()
             }
@@ -117,6 +121,18 @@ fn sitting_down_is_the_other_drill() {
     assert!(good <= 1 && said.iter().all(|words| words == UP[0].ask), "{good} {said:?}"); // под конец он встаёт
     for drill in [Drill::Up, Drill::Down] {
         assert!(heard(&PLAIN.rides(Some(drill))).0 <= 1);
+    }
+}
+
+/// Таз ходит восьмёркой размашистее, чем выходит само, — вышло; наоборот или никак — просит.
+#[test]
+fn the_hips_draw_a_figure_of_eight() {
+    let (good, bad, said, summary) = heard(&Rider { eight: 9.0, ..PLAIN }.rides(Some(Drill::Eight)));
+    assert!(good >= 30 && bad <= 2 && said.is_empty(), "{good} {bad} {said:?}");
+    assert!(summary.contains(" Таз восьмёркой — "), "{summary}");
+    for eight in [0.0, -9.0] {
+        let (good, bad, said, _) = heard(&Rider { eight, ..PLAIN }.rides(Some(Drill::Eight)));
+        assert!(good <= 1 && bad >= 30 && said[0] == EIGHT[0].ask, "{eight}: {good} {bad} {said:?}");
     }
 }
 
