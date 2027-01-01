@@ -226,7 +226,7 @@ private fun Summary(report: Report) {
     }
 }
 
-/** Спуск в объёме: занавес от следа до низа, цвет — скорость, белая точка — старт. Провёл пальцем вбок — повернул. */
+/** Спуск в объёме: занавес от следа до низа, цвет — скорость, белая точка — старт, флажок — прыжок. Провёл пальцем вбок — повернул. */
 @Composable
 private fun Relief(slope: Slope) {
     var turn by remember(slope) { mutableFloatStateOf(0f) }
@@ -252,6 +252,12 @@ private fun Relief(slope: Slope) {
             drawLine(tones[it], at(one.x, one.y), at(next.x, next.y), 4.dp.toPx(), StrokeCap.Round)
         }
         drawCircle(Snow, 6.dp.toPx(), at(seen.first().x, seen.first().y))
+        slope.jumps.forEach {
+            val foot = at(seen[it].x, seen[it].y)
+            val flag = foot - Offset(0f, 18.dp.toPx())
+            drawLine(Snow, foot, flag, 2.dp.toPx())
+            drawCircle(Sun, 5.dp.toPx(), flag)
+        }
     }
     Words(slope.told(), Mist, 16.sp)
 }

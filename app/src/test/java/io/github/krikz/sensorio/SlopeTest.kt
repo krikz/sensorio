@@ -29,6 +29,14 @@ class SlopeTest {
     }
 
     @Test
+    fun aJumpIsMarkedWhereItWas() {
+        val track = track().apply { listOf(20, 100, 180).forEach { jumped(it * 1_000_000L) } } // первый — ещё до спуска
+        val slope = track.between(55_000_000, 265_000_000)!!
+        assertEquals(listOf(400f, 1200f), slope.jumps.map { -slope.spots[it].north }.map { Math.round(it / 50) * 50f })
+        assertEquals("Путь 2,0 км, до 36 км/ч; флажок — прыжок", slope.told())
+    }
+
+    @Test
     fun whereNobodyRodeThereIsNothingToSee() {
         assertNull(track().between(0, 50_000_000)) // стоял
         assertNull(track().between(2_000_000_000, 3_000_000_000))

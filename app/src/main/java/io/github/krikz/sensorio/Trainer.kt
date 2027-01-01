@@ -69,12 +69,13 @@ class Trainer(private val context: Context) {
         work.post {
             fun us(ms: Long) = nowUs() - (System.currentTimeMillis() - ms) * 1000
             val slope = track.between(us(one.fromMs), us(one.toMs))
-            val number = screen.value.day.descents.indexOf(one) + 1
-            val say = "$number-й спуск: ${counted(one.turns, "поворот", "поворота", "поворотов")}, ${one.drop} м вниз"
-            screen.update {
-                if (slope == null) it.copy(trouble = "Путь этого спуска не записан.") else
-                    it.copy(trouble = null, report = Report(say, emptyList(), slope))
+            if (slope == null) {
+                screen.update { it.copy(trouble = "Путь этого спуска не записан.") }
+                return@post
             }
+            val turns = counted(one.turns, "поворот", "поворота", "поворотов")
+            val say = "${screen.value.day.descents.indexOf(one) + 1}-й спуск: $turns, ${slope.drop.toInt()} м вниз"
+            screen.update { it.copy(trouble = null, report = Report(say, emptyList(), slope)) }
         }
     }
 
@@ -513,7 +514,11 @@ class Trainer(private val context: Context) {
                     work.post { if (thenGo && core != 0L) ride() else stop() }
                 }
             }
-            "jump", "gone", "back" -> speak(told.getString("say"))
+            "jump" -> {
+                drawn.jumped(nowUs() - LANDED_US)
+                speak(told.getString("say"))
+            }
+            "gone", "back" -> speak(told.getString("say"))
         }
     }
 
@@ -546,6 +551,9 @@ class Trainer(private val context: Context) {
         const val MOUNT = 9
         const val STEP_MS = 100L
         const val CHARGE_US = 300_000_000L
+
+        /** О прыжке ядро говорит не сразу: сперва смотрит, поехал ли он дальше. */
+        const val LANDED_US = 2_250_000L
 
         /**
          * Ровная дуга на пятках: на входе трясёт против прошлой, на носках, не сильнее, %. В первый день на склоне такими были две мягких дуги
