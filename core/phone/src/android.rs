@@ -2,7 +2,7 @@
 //!
 //! Ядро живёт за числом-ручкой. Звать из одной нити: замка внутри нет.
 
-use jni::objects::{JByteArray, JClass, JFloatArray};
+use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray};
 use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jstring};
 use jni::JNIEnv;
 use sensorio_motion::battery;
@@ -159,6 +159,17 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_sumUp(env: JNIEnv, _: JCla
 extern "system" fn Java_io_github_krikz_sensorio_Core_already(_: JNIEnv, _: JClass, handle: jlong, descents: jint) {
     if let Some(phone) = core(handle) {
         phone.already(u16::try_from(descents).unwrap_or_default());
+    }
+}
+
+/// Что вышло в прошлом спуске: по два числа на правило, как их отдало его событие.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_before(env: JNIEnv, _: JClass, handle: jlong, kept: JIntArray) {
+    let Some(phone) = core(handle) else { return };
+    let mut values = vec![0; env.get_array_length(&kept).unwrap_or(0) as usize];
+    if env.get_int_array_region(&kept, 0, &mut values).is_ok() {
+        let values: Vec<_> = values.into_iter().map(|value| u16::try_from(value).unwrap_or_default()).collect();
+        phone.before(&values);
     }
 }
 

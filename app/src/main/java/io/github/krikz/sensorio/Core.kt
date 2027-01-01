@@ -44,6 +44,9 @@ internal object Core {
     /** Сколько спусков сегодня уже кончилось: нынешний — ещё на один больше. */
     @JvmStatic external fun already(core: Long, descents: Int)
 
+    /** Что вышло в прошлом спуске — `kept` из его события: ядро скажет, стало ли лучше, даже если между ними нажимали «Стоп». */
+    @JvmStatic external fun before(core: Long, kept: IntArray)
+
     /** Голень, бедро — левые и правые, таз, грудь: наклоны вперёд, °; поворот тела, °/с. Не видно — NaN. */
     @JvmStatic external fun drawn(core: Long): FloatArray?
 
