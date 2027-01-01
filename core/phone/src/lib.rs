@@ -122,13 +122,24 @@ impl Phone {
         self.trainer.rides(now_us)
     }
 
-    /// Итог спуска, который ещё не кончился: нажали «стоп». Останавливался по дороге — всё вместе.
-    pub fn sum_up(&self) -> Option<String> {
-        if let Some((number, parts, whole)) = self.trainer.descent() {
-            return Some(told::json(&Event::Descent(number, parts, whole), self.sport, self.front));
+    /// Итог спуска, который ещё не кончился: нажали «стоп». Останавливался по дороге — сперва, молча, последний отрезок, а потом всё вместе.
+    pub fn sum_up(&self) -> Vec<String> {
+        let (run, sure) = (self.trainer.summary(), self.trainer.descends());
+        let descent = self.trainer.descent();
+        let mut lines = Vec::new();
+        if sure || descent.is_none() && run.turns() + run.reps > 0 {
+            let say = told::spoken(&run, self.sport, self.front);
+            lines.push(told::ridden("run", &run, &say, (descent.is_none(), sure), self.sport, self.front));
         }
-        let run = self.trainer.summary();
-        (run.turns() + run.reps > 0).then(|| told::json(&Event::Run(run), self.sport, self.front))
+        if let Some((number, parts, whole)) = descent {
+            lines.push(told::json(&Event::Descent(number, parts, whole), self.sport, self.front));
+        }
+        lines
+    }
+
+    /// Столько спусков сегодня уже было, считая и до «стоп»: следующий — ещё на один больше.
+    pub fn already(&mut self, descents: u16) {
+        self.trainer.already(descents);
     }
 
     /// Поза для рисунка, °: голень, бедро — левые и правые, таз, грудь, поворот тела в секунду; не видно — NaN.
@@ -254,7 +265,7 @@ mod tests {
             }
         }
         assert!(!said.is_empty() && said.iter().all(|event| event["say"] == "На носках ложись смелее."), "{said:?}");
-        let total = phone.sum_up().unwrap();
+        let total = phone.sum_up().concat();
         println!("{total}");
         assert!(total.contains("Над чем работать: завал на носках"), "{total}");
     }
@@ -299,22 +310,35 @@ mod tests {
         let [(first_at, first), (_, second)] = descents[..] else { unreachable!() };
         println!("{first_at}: {}\n{}", first["say"], second["say"]);
         assert!((520.0..540.0).contains(&first_at), "{first_at}");
-        assert_eq!((&first["count"], &first["aloud"]), (&1.into(), &true.into()));
+        assert_eq!((&first["turns"], &first["aloud"]), (&60.into(), &true.into()));
         assert!(first["say"].as_str().unwrap().starts_with("Первый спуск: 60 поворотов"), "{first}"); // по двадцать на отрезок
         assert!(first["say"].as_str().unwrap().contains(" за 5 минут. На пятках дуга "), "{first}");
         // второй без остановок: итог он только что слышал, и на подъёмнике это просто строка на экране
-        assert_eq!((&second["count"], &second["aloud"]), (&2.into(), &false.into()));
-        assert!(phone.sum_up().is_none());
+        assert_eq!((&second["turns"], &second["aloud"]), (&20.into(), &false.into()));
+        assert!(phone.sum_up().is_empty());
     }
 
+    /// «Стоп» посреди второго отрезка: его самого — молча, в счёт дня, а вслух — весь спуск, и номер у него за день, а не за запись.
     #[test]
     fn stopped_by_hand_the_whole_descent_is_told() {
-        let (phone, told) = ridden(&[(10.0, 50.0), (90.0, 130.0)], 131.0, |_| None);
-        assert_eq!(only(&told, "run").len(), 1);
-        let total: serde_json::Value = serde_json::from_str(&phone.sum_up().unwrap()).unwrap();
-        println!("{total}");
-        assert_eq!((&total["is"], &total["count"], &total["aloud"]), (&"descent".into(), &1.into(), &true.into()));
-        assert!(total["say"].as_str().unwrap().contains(" за 2 минуты."), "{total}");
+        let (mut phone, told) = ridden(&[(10.0, 50.0), (90.0, 130.0)], 131.0, |_| None);
+        let runs = only(&told, "run");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            (&runs[0].1["aloud"], &runs[0].1["sure"], &runs[0].1["turns"]),
+            (&true.into(), &true.into(), &20.into())
+        );
+        phone.already(6);
+        let lines: Vec<serde_json::Value> =
+            phone.sum_up().iter().map(|line| serde_json::from_str(line).unwrap()).collect();
+        println!("{lines:?}");
+        let [piece, whole] = &lines[..] else { panic!("{lines:?}") };
+        assert_eq!((&piece["is"], &piece["aloud"], &piece["sure"]), (&"run".into(), &false.into(), &true.into()));
+        assert_eq!((&whole["is"], &whole["aloud"]), (&"descent".into(), &true.into()));
+        let count = |event: &serde_json::Value| event["turns"].as_u64().unwrap();
+        assert_eq!(count(whole), 20 + count(piece));
+        assert_eq!((&whole["from_us"], &whole["to_us"]), (&runs[0].1["from_us"], &piece["to_us"]));
+        assert!(whole["say"].as_str().unwrap().starts_with("Седьмой спуск: "), "{whole}");
     }
 
     /// Двадцать секунд он ещё и машет руками, и куда клонится телефон, не понять. Перестал — видно, и прежние дуги не пропали. А кто не
@@ -429,7 +453,7 @@ mod tests {
         assert_eq!(counts, [1, 2, 3, 4, 5, 6]);
         assert_eq!(said[0].1, "Можно приседать.");
         assert!((21.0..26.0).contains(&said[0].0), "{said:?}");
-        let summary: serde_json::Value = serde_json::from_str(&phone.sum_up().unwrap()).unwrap();
+        let summary: serde_json::Value = serde_json::from_str(&phone.sum_up().concat()).unwrap();
         assert_eq!(summary["say"], "Шесть приседаний. Мельче остальных — 2 из 6.");
     }
 

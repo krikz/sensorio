@@ -78,7 +78,7 @@ fn main() {
             println!("#{:.2},{},{:?}", second(at_us), row.join(","), phone.rides(at_us));
         }
     }
-    if let Some(told) = phone.sum_up() {
+    for told in phone.sum_up() {
         println!("     итог  {told}");
     }
     if broken > 0 {

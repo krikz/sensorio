@@ -1,0 +1,54 @@
+package io.github.krikz.sensorio
+
+import java.time.LocalDate
+
+/** Спуск — или его кусок до остановки: когда начался и кончился, мс от 1970 года, и сколько в нём поворотов. */
+data class Descent(val fromMs: Long, val toMs: Long, val turns: Int)
+
+/**
+ * Спуски одного дня: переживают и «Стоп», и перезапуск. Спуск — от подъёмника до подъёмника, как в ядре: постоял посреди горы или нажал
+ * «Стоп» и поехал дальше — он всё тот же. [open] — последний, может быть, ещё не кончился.
+ */
+data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), val open: Boolean = false) {
+    /** Сколько спусков было до нынешнего: следующий номер скажет ядро. */
+    val done: Int get() = if (open) descents.size - 1 else descents.size
+    val turns: Int get() = descents.sumOf { it.turns }
+
+    /** Проехал ещё кусок — сегодня, если [today] не сменилось. */
+    fun rode(piece: Descent, today: LocalDate): Day {
+        val day = on(today)
+        val last = day.descents.lastOrNull()?.takeIf { day.open && piece.fromMs - it.toMs < LIFT_MS }
+        val descents = if (last == null) day.descents + piece else
+            day.descents.dropLast(1) + Descent(last.fromMs, piece.toMs, last.turns + piece.turns)
+        return Day(today, descents, open = true)
+    }
+
+    /** Он уже на подъёмнике. */
+    fun lifted(): Day = copy(open = false)
+
+    /** Вчерашнее сегодня ни к чему. */
+    fun on(today: LocalDate): Day = if (date == today) this else Day(today)
+
+    /** Одной строкой, чтобы сохранить. */
+    fun saved(): String = (listOf("$date $open") + descents.map { "${it.fromMs} ${it.toMs} ${it.turns}" }).joinToString("\n")
+
+    companion object {
+        /** Не ехал столько — был на подъёмнике, мс: `LIFT_US` в ядре. */
+        private const val LIFT_MS = 240_000L
+
+        /** Сохранённое, если оно сегодняшнее и целое. */
+        fun read(saved: String?, today: LocalDate): Day = runCatching {
+            val rows = saved.orEmpty().lines().map { it.split(" ") }
+            val descents = rows.drop(1).map { (from, to, turns) -> Descent(from.toLong(), to.toLong(), turns.toInt()) }
+            Day(LocalDate.parse(rows[0][0]), descents, rows[0][1].toBoolean()).on(today)
+        }.getOrDefault(Day(today))
+    }
+}
+
+/** «1 спуск, 2 спуска, 5 спусков». */
+fun counted(count: Int, one: String, few: String, many: String): String = "$count " + when {
+    count % 100 in 11..14 -> many
+    count % 10 == 1 -> one
+    count % 10 in 2..4 -> few
+    else -> many
+}

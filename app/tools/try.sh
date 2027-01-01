@@ -94,9 +94,14 @@ adb shell cmd sensorservice set-uid-state $name idle
 sleep 3
 adb shell cmd sensorservice reset-uid-state $name
 adb logcat -d | grep "неслышный звук"
-# приседания: телефон в кармане штанов, бедро за секунду ложится и за секунду встаёт — четыре раза
 press Стоп 900
 sleep 2
+shot 9-today
+words today
+grep -o 'text="Сегодня[^"]*"' screens/today.xml
+grep -q "Сегодня: 1 спуск, 8 поворотов" screens/today.xml
+grep -qE "1\. [0-9]+:[0-9]{2} — 8 поворотов за 1 минуту" screens/today.xml
+# приседания: телефон в кармане штанов, бедро за секунду ложится и за секунду встаёт — четыре раза
 press Присед
 press Поехали
 sleep 7
