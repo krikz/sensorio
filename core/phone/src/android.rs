@@ -132,11 +132,18 @@ fn told(env: &JNIEnv, lines: Vec<String>) -> jstring {
     env.new_string(lines.join("\n")).map_or(std::ptr::null_mut(), |text| text.into_raw())
 }
 
-/// Итог спуска, который не кончился сам.
+/// Итог спуска, который не кончился сам, — по строке на событие, как в `run`.
 #[no_mangle]
 extern "system" fn Java_io_github_krikz_sensorio_Core_sumUp(env: JNIEnv, _: JClass, handle: jlong) -> jstring {
-    let told = core(handle).and_then(|phone| phone.sum_up());
-    told.and_then(|line| env.new_string(line).ok()).map_or(std::ptr::null_mut(), |text| text.into_raw())
+    told(&env, core(handle).map(|phone| phone.sum_up()).unwrap_or_default())
+}
+
+/// Сколько спусков сегодня уже кончилось.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_already(_: JNIEnv, _: JClass, handle: jlong, descents: jint) {
+    if let Some(phone) = core(handle) {
+        phone.already(u16::try_from(descents).unwrap_or_default());
+    }
 }
 
 fn floats(env: &JNIEnv, values: &[f32]) -> jfloatArray {

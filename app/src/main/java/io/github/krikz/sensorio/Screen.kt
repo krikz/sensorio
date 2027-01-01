@@ -40,8 +40,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Что экран умеет просить. */
@@ -113,6 +118,7 @@ private fun Renewal(fresh: Fresh, news: News, renew: () -> Unit) {
 private fun Ready(now: State, hands: Hands) {
     Words("Sensorio", Snow, 30.sp, weight = FontWeight.Bold)
     now.report?.let { Summary(it) }
+    if (now.sport != Sport.Squat) Today(now.day)
     if (now.record.isNotEmpty()) {
         Words("Отправить запись", Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.share(now.record) }.padding(vertical = 6.dp))
     }
@@ -264,7 +270,25 @@ private fun Going(now: State) {
         now.report == null -> Words("Поворотов пока нет. Убери телефон в карман и поезжай.", Mist, 16.sp)
     }
     now.report?.let { Summary(it) }
+    if (now.sport != Sport.Squat && !now.example) Today(now.day)
 }
+
+/** Спуски за сегодня, последний сверху: «3. 13:40 — 198 поворотов за 8 минут». */
+@Composable
+private fun Today(day: Day) {
+    if (day.date != LocalDate.now() || day.descents.isEmpty()) return
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val descents = counted(day.descents.size, "спуск", "спуска", "спусков")
+        Words("Сегодня: $descents, ${turns(day.turns)}", Snow, 18.sp, weight = FontWeight.Bold)
+        day.descents.withIndex().reversed().forEach { (number, one) ->
+            val began = Instant.ofEpochMilli(one.fromMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("H:mm"))
+            val minutes = ((one.toMs - one.fromMs) / 60_000f).roundToInt().coerceAtLeast(1)
+            Words("${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}", Mist, 16.sp)
+        }
+    }
+}
+
+private fun turns(count: Int) = counted(count, "поворот", "поворота", "поворотов")
 
 /** «Путь 1,2 км, быстрее всего — 34 км/ч». */
 private fun told(trip: Trip): String {

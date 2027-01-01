@@ -1,0 +1,46 @@
+package io.github.krikz.sensorio
+
+import java.time.LocalDate
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class DayTest {
+    private val today = LocalDate.of(2027, 1, 1)
+    private fun minute(minute: Int) = minute * 60_000L
+    private fun Day.rode(from: Int, to: Int, turns: Int) = rode(Descent(minute(from), minute(to), turns), today)
+
+    @Test
+    fun aStopHalfwayIsTheSameDescent() {
+        val day = Day(today).rode(0, 2, 30).rode(3, 5, 20).rode(8, 9, 10) // стоял минуту, потом три
+        assertEquals(listOf(Descent(minute(0), minute(9), 60)), day.descents)
+        assertEquals(0, day.done)
+    }
+
+    @Test
+    fun afterTheLiftItIsAnotherOne() {
+        val day = Day(today).rode(0, 2, 30).rode(12, 14, 20)
+        assertEquals(listOf(30, 20), day.descents.map { it.turns })
+        assertEquals(1, day.done)
+        assertEquals(50, day.turns)
+        // короткий подъёмник: четырёх минут не прошло, но ядро видело, как он поднялся
+        val short = Day(today).rode(0, 2, 30).lifted().rode(4, 6, 20)
+        assertEquals(2, short.descents.size)
+        assertEquals(1, short.done)
+    }
+
+    @Test
+    fun theDayOutlivesTheApp() {
+        val day = Day(today).rode(0, 2, 30).rode(12, 14, 20)
+        assertEquals(day, Day.read(day.saved(), today))
+        assertEquals(day.lifted(), Day.read(day.lifted().saved(), today))
+        assertEquals(Day(today.plusDays(1)), Day.read(day.saved(), today.plusDays(1)))
+        assertEquals(1, day.rode(Descent(minute(1500), minute(1501), 5), today.plusDays(1)).descents.size)
+        listOf(null, "", "мусор", "2027-01-01 true\n1 2").forEach { assertEquals(Day(today), Day.read(it, today)) }
+    }
+
+    @Test
+    fun countingIsRussian() {
+        val said = listOf(1, 2, 5, 11, 21, 104).map { counted(it, "спуск", "спуска", "спусков") }
+        assertEquals(listOf("1 спуск", "2 спуска", "5 спусков", "11 спусков", "21 спуск", "104 спуска"), said)
+    }
+}

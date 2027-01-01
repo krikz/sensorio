@@ -73,6 +73,7 @@ data class State(
     val figure: Figure = Figure(null, null, null),
     val said: String = "",
     val report: Report? = null,
+    val day: Day,
     val check: Check? = null,
     val trouble: String? = null,
     /** Файлы последней записи, по частям. */

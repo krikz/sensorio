@@ -32,8 +32,11 @@ internal object Core {
     /** События с прошлого раза, по строке JSON на каждое. */
     @JvmStatic external fun run(core: Long, nowUs: Long): String?
 
-    /** Итог спуска, который не кончился сам. */
+    /** Итог спуска, который не кончился сам, — по строке на событие, как в [run]. */
     @JvmStatic external fun sumUp(core: Long): String?
+
+    /** Сколько спусков сегодня уже кончилось: нынешний — ещё на один больше. */
+    @JvmStatic external fun already(core: Long, descents: Int)
 
     /** Голень, бедро — левые и правые, таз, грудь: наклоны вперёд, °; поворот тела, °/с. Не видно — NaN. */
     @JvmStatic external fun drawn(core: Long): FloatArray?

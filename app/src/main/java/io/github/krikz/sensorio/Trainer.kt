@@ -122,7 +122,7 @@ class Trainer(private val context: Context) {
     fun stop() {
         work.post {
             if (core == 0L) return@post
-            Core.sumUp(core)?.let(::event)
+            Core.sumUp(core)?.lines()?.forEach { event(it, stopped = true) }
             close()
             PocketService.stop(context)
         }
@@ -140,6 +140,7 @@ class Trainer(private val context: Context) {
             Worn(address, name, place.toIntOrNull()?.let(Place.entries::getOrNull))
         },
         record = Recorder.last(context),
+        day = Day.read(saved.getString("day", null), LocalDate.now()),
     )
 
     private fun choose(change: (State) -> State) {
@@ -195,6 +196,7 @@ class Trainer(private val context: Context) {
     /** Примерка или дорога — ядру, в запись и на экран. */
     private fun start(stage: Stage) {
         if (stage == Stage.Fitting) Core.fit(core, worn) else Core.go(core, worn)
+        if (example == null) Core.already(core, screen.value.day.on(LocalDate.now()).done)
         record?.began(nowUs(), "${if (stage == Stage.Fitting) "fit" else "go"} $worn")
         screen.update { it.copy(stage = stage, said = "") }
     }
@@ -423,7 +425,8 @@ class Trainer(private val context: Context) {
         }
     }
 
-    private fun event(line: String) {
+    /** Строка ядра; [stopped] — это уже итог после «Стоп». */
+    private fun event(line: String, stopped: Boolean = false) {
         val told = JSONObject(line)
         when (told.getString("is")) {
             "say" -> speak(told.getString("say"))
@@ -445,7 +448,8 @@ class Trainer(private val context: Context) {
                 val rows = told.getJSONArray("rows")
                 val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) })
                 screen.update { it.copy(report = report, turns = emptyList()) }
-                if (told.optBoolean("aloud", true)) voice.say(report.say) // спуск без остановок он уже слышал
+                if (told.getBoolean("aloud")) voice.say(report.say) // спуск без остановок он уже слышал
+                if (example == null) today(told, stopped)
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
             "fitted" -> {
@@ -458,6 +462,23 @@ class Trainer(private val context: Context) {
             }
             "gone", "back" -> speak(told.getString("say"))
         }
+    }
+
+    /** Проехал отрезок или уехал на подъёмнике — в сегодняшний счёт. Нажал «Стоп» — ещё не уехал: может, поедет дальше. */
+    private fun today(told: JSONObject, stopped: Boolean) {
+        fun clock(us: Long) = System.currentTimeMillis() - (nowUs() - us) / 1000
+        val day = screen.value.day
+        val now = when {
+            told.getString("is") == "run" && told.getBoolean("sure") -> {
+                val piece = Descent(clock(told.getLong("from_us")), clock(told.getLong("to_us")), told.getInt("turns"))
+                day.rode(piece, LocalDate.now())
+            }
+            told.getString("is") == "descent" && !stopped -> day.lifted()
+            else -> return
+        }
+        screen.update { it.copy(day = now) }
+        saved.edit().putString("day", now.saved()).apply()
+        Core.already(core, now.done)
     }
 
     private fun speak(words: String) {

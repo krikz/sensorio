@@ -501,6 +501,11 @@ impl Trainer {
         run
     }
 
+    /// Столько спусков сегодня уже кончилось.
+    pub fn already(&mut self, descents: u16) {
+        self.descents = descents;
+    }
+
     /// Нынешний спуск вместе с начатым отрезком: который он, из скольких отрезков и всё вместе. Ни разу не останавливался — `None`.
     pub fn descent(&self) -> Option<(u16, u16, Run)> {
         let (mut whole, mut parts) = (self.whole, self.parts);
@@ -886,7 +891,7 @@ impl Trainer {
     }
 
     /// Спуск это или он толкается ногой по ровному: дуги чередуются, а на доске в них ещё и заваливаются — толчок наклоняет как попало.
-    fn descends(&self) -> bool {
+    pub fn descends(&self) -> bool {
         let astray = self.run.astray + self.unsure.iter().flatten().count() as u16;
         self.run.sure() && !(self.sport == Sport::Board && 2 * astray > self.run.turns())
     }

@@ -66,18 +66,10 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             let say = if *count == 1 { "Раз".into() } else { in_words(u32::from(*count)) };
             format!("{{\"is\":\"rep\",\"count\":{count},\"say\":\"{say}\",\"marks\":{}}}", marks_json(marks))
         }
-        Event::Run(run) => {
-            let (say, rows) = (spoken(run, sport, front), shown(run, sport, front));
-            format!("{{\"is\":\"run\",\"say\":\"{say}\",\"rows\":[{rows}]}}")
-        }
+        Event::Run(run) => ridden("run", run, &spoken(run, sport, front), (true, true), sport, front),
         Event::Descent(number, parts, run) => {
-            let say = descended(*number, run, sport, front);
             // спуск из одного отрезка человек только что слышал
-            format!(
-                "{{\"is\":\"descent\",\"count\":{number},\"aloud\":{},\"say\":\"{say}\",\"rows\":[{}]}}",
-                *parts > 1,
-                shown(run, sport, front)
-            )
+            ridden("descent", run, &descended(*number, run, sport, front), (*parts > 1, true), sport, front)
         }
         Event::Misfit(place, why) => {
             let why = match why {
@@ -99,6 +91,17 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             format!("{{\"is\":\"back\",\"place\":{},\"say\":\"Датчик на связи.\"}}", *place as u8)
         }
     }
+}
+
+/// Отрезок или спуск: что о нём сказать, строки на экран, когда он был и сколько в нём поворотов. `aloud` — говорить ли вслух, `sure` — точно
+/// ли это спуск: он ли ехал или потоптался на месте.
+pub fn ridden(is: &str, run: &Run, say: &str, (aloud, sure): (bool, bool), sport: Sport, front: Side) -> String {
+    let (from_us, to_us, turns) = (run.from_us, run.to_us, run.turns());
+    format!(
+        "{{\"is\":\"{is}\",\"aloud\":{aloud},\"sure\":{sure},\"from_us\":{from_us},\"to_us\":{to_us},\"turns\":{turns},\
+         \"say\":\"{say}\",\"rows\":[{}]}}",
+        shown(run, sport, front)
+    )
 }
 
 /// «Один поворот, два поворота, пять поворотов».
