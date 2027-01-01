@@ -81,9 +81,9 @@ class Trainer(private val context: Context) {
         }
     }
 
-    fun lesson(on: Boolean) {
-        choose { it.copy(lesson = on) }
-        if (on) voice.ding() // пусть знает, чего ждать
+    fun drill(one: Drill) {
+        choose { it.copy(drill = one) }
+        if (one != Drill.All) voice.ding() // пусть знает, чего ждать
     }
 
     /** Попросить ли показать повороты: один раз, с ближайшего «Поехали». */
@@ -166,7 +166,8 @@ class Trainer(private val context: Context) {
         sport = Sport.entries[saved.getInt("sport", 0)],
         leftFront = saved.getBoolean("leftFront", true),
         pocket = Pocket.entries[saved.getInt("pocket", 0)],
-        lesson = saved.getBoolean("lesson", false),
+        // прежний «Урок» — это «пятки»
+        drill = Drill.entries[saved.getInt("drill", if (saved.getBoolean("lesson", false)) Drill.Heels.ordinal else 0)],
         mapped = saved.getBoolean("mapped", false),
         worn = saved.getStringSet("worn", emptySet()).orEmpty().mapNotNull { row ->
             val (address, name, place) = row.split("|").takeIf { it.size == 3 } ?: return@mapNotNull null
@@ -183,7 +184,7 @@ class Trainer(private val context: Context) {
             .putInt("sport", now.sport.ordinal)
             .putBoolean("leftFront", now.leftFront)
             .putInt("pocket", now.pocket.ordinal)
-            .putBoolean("lesson", now.lesson)
+            .putInt("drill", now.drill.ordinal)
             .putBoolean("mapped", now.mapped)
             .putStringSet("worn", now.worn.map { "${it.address}|${it.name}|${it.place?.ordinal ?: ""}" }.toSet())
             .apply()
@@ -202,8 +203,7 @@ class Trainer(private val context: Context) {
             drawn = track
             open(now.sport, now.leftFront)
             val stance = if (now.leftFront) "левая" else "правая"
-            val lesson = if (now.lesson) ", урок" else ""
-            record = Recorder(context, "${now.sport}, $stance впереди, ${BuildConfig.VERSION_NAME}, ${Build.MODEL}$lesson")
+            record = Recorder(context, "${now.sport}, $stance впереди, ${BuildConfig.VERSION_NAME}, ${Build.MODEL}")
             if (!radio.want(sensors.values.map { it.address })) {
                 screen.update { it.copy(trouble = "Включи Bluetooth: датчиков не слышно.") }
             }
@@ -232,6 +232,7 @@ class Trainer(private val context: Context) {
 
     /** Примерка или дорога — ядру, в запись и на экран. */
     private fun start(stage: Stage) {
+        if (example == null) aim(screen.value.drill)
         if (stage == Stage.Fitting) Core.fit(core, worn) else Core.go(core, worn)
         if (example == null) {
             Core.already(core, screen.value.day.on(LocalDate.now()).done)
@@ -247,14 +248,26 @@ class Trainer(private val context: Context) {
             voice.say("Положи телефон в карман штанов и встань прямо.")
         } else {
             voice.say("Поехали.")
-            if (screen.value.show && screen.value.sport == Sport.Board) show = Show().also { ask(it.kind, Kind.Up.ask) }
+            val drill = screen.value.drill
+            when {
+                screen.value.sport != Sport.Board -> Unit
+                screen.value.show -> show = Show().also { ask(it.kind, listOf(Kind.Up.ask)) }
+                drill != Drill.All -> speak(drill.ask)
+            }
         }
     }
 
+    /** Что оттачивает — ядру и в запись. */
+    private fun aim(drill: Drill) {
+        Core.drill(core, drill.ordinal)
+        record?.drilled(nowUs(), drill)
+    }
+
     /** Попросить показать этот вид — и отметить в записи, с какого места его примеры. Показал всё — тренер снова тренер. */
-    private fun ask(kind: Kind?, words: String) {
+    private fun ask(kind: Kind?, words: List<String>) {
         record?.shown(nowUs(), kind)
-        speak(words)
+        aim(kind?.drill ?: screen.value.drill)
+        words.forEach(::speak)
         if (kind == null) {
             show = null
             screen.update { it.copy(show = false) }
@@ -511,8 +524,9 @@ class Trainer(private val context: Context) {
                     if (marks.isNull("knee")) null else marks.getInt("knee"),
                 )
                 screen.update { it.copy(turns = (it.turns + row).takeLast(12)) }
-                if (show == null && screen.value.lesson && row.side == HEELS && marks.optDouble("rough") <= SMOOTH) voice.ding()
-                show?.turned()?.let(::speak)
+                val good = if (told.isNull("good")) null else told.getBoolean("good")
+                if (show == null && good == true) voice.ding()
+                show?.turned(good)?.let(::speak)
             }
             "rep" -> {
                 screen.update { it.copy(reps = told.getInt("count")) }
@@ -526,13 +540,14 @@ class Trainer(private val context: Context) {
                 val lifted = told.getString("is") == "descent"
                 // на «Стоп» — только весь спуск, без последнего куска; показывает повороты — вместо счёта скажем, что дальше
                 if (told.getBoolean("aloud") && (lifted || show == null)) voice.say(report.say)
-                if (!stopped) show?.let { asked ->
-                    val words = if (lifted) asked.kind?.ask else asked.stood()
-                    words?.let { ask(asked.kind, it) }
+                val asked = show
+                if (asked != null && !stopped) {
+                    val words = if (lifted) listOfNotNull(asked.kind?.ask) else asked.stood()
+                    ask(asked.kind, words)
                 }
                 if (example == null) {
                     today(told, slope, stopped)
-                    if (lifted) remember(told.getJSONArray("kept"))
+                    if (lifted && asked == null) remember(told.getJSONArray("kept"))
                 }
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
@@ -571,12 +586,14 @@ class Trainer(private val context: Context) {
         Core.already(core, now.done)
     }
 
-    /** Что вышло в прошлом спуске, у каждого спорта своё: с ним сравнят следующий, сегодня или через неделю. */
+    /** Что вышло в прошлом спуске, где оттачивал то же: с ним сравнят следующий, сегодня или через неделю. */
     private fun remember(kept: JSONArray) =
-        saved.edit().putString("past ${screen.value.sport}", List(kept.length()) { kept.getInt(it) }.joinToString(" ")).apply()
+        saved.edit().putString(pastKey(), List(kept.length()) { kept.getInt(it) }.joinToString(" ")).apply()
 
     private fun past(): IntArray? =
-        saved.getString("past ${screen.value.sport}", null)?.split(" ")?.mapNotNull { it.toIntOrNull() }?.toIntArray()
+        saved.getString(pastKey(), null)?.split(" ")?.mapNotNull { it.toIntOrNull() }?.toIntArray()
+
+    private fun pastKey() = screen.value.run { if (drill == Drill.All || sport != Sport.Board) "past $sport" else "past $sport $drill" }
 
     private fun speak(words: String) {
         screen.update { it.copy(said = words) }
@@ -591,13 +608,6 @@ class Trainer(private val context: Context) {
 
         /** О прыжке ядро говорит не сразу: сперва смотрит, поехал ли он дальше. */
         const val LANDED_US = 2_250_000L
-
-        /**
-         * Ровная дуга на пятках: на входе трясёт против прошлой, на носках, не сильнее, %. В первый день на склоне такими были две мягких дуги
-         * из трёх и одна жёсткая из шести.
-         */
-        const val HEELS = "пятки"
-        const val SMOOTH = 150.0
 
         // состояние из объявления датчика, firmware/src/link.c
         const val PLUGGED = 1

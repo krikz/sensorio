@@ -10,7 +10,7 @@ pub mod told;
 mod android;
 
 use sensorio_motion::body::{Mount, Place, Side, PLACES};
-use sensorio_motion::coach::{Sport, RULES};
+use sensorio_motion::coach::{Drill, Sport, RULES};
 use sensorio_motion::fusion::Fusion;
 use sensorio_motion::math::{Quat, Vec3};
 use sensorio_motion::packet::{self, Sample};
@@ -92,6 +92,11 @@ impl Phone {
         Phone { trainer: Trainer::new(sport, front), sport, front, own: Default::default() }
     }
 
+    /// Оттачивать одно — тренер просит только об этом, и у каждой дуги видно, вышло ли. Пусто — всё подряд.
+    pub fn drill(&mut self, drill: Option<Drill>) {
+        self.trainer.drill(drill);
+    }
+
     /// Примерить датчики, которые человек надел: они — битами по порядку мест.
     pub fn fit(&mut self, worn: u32) {
         self.trainer.fit(&places(worn));
@@ -163,7 +168,8 @@ impl Phone {
         self.trainer.already(descents);
     }
 
-    /// Что вышло в прошлом спуске — из его события `descent`, `kept`: «Стоп» между спусками не мешает их сравнить.
+    /// Что вышло в прошлом спуске — из его события `descent`, `kept`: «Стоп» между спусками не мешает их сравнить. Оттачивал тогда то же, что
+    /// сейчас: сперва [`Phone::drill`].
     pub fn before(&mut self, kept: &[u16]) {
         let mut rules = [(0, 0); RULES];
         for (rule, pair) in rules.iter_mut().zip(kept.chunks_exact(2)) {

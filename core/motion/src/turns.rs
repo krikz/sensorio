@@ -20,6 +20,8 @@ pub struct Turn {
     pub tilt: Vec3,
     /// Каким он вышел: вела доска или скользила, вставал человек на смене канта или приседал.
     pub kind: Kind,
+    /// Вышло ли то, что человек оттачивает. Не выбирал или судить не по чему — пусто.
+    pub good: Option<bool>,
 }
 
 impl Turn {
@@ -103,6 +105,7 @@ impl Turns {
                 entry: None,
                 tilt: Vec3::default(),
                 kind: Kind::default(),
+                good: None,
             },
             self.whole,
         );

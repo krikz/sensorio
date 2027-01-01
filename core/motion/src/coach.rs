@@ -56,9 +56,24 @@ pub enum Mark {
     LeanShare,
     /// Ангуляция: насколько доска стоит на канте круче, чем наклонены голени, °. Нужен датчик на доске.
     Angle,
+    /// Насколько колено на смене канта согнуто больше, чем в дуге, °: присел — плюс, встал — минус ([`crate::kind`]).
+    Bend,
+    /// На сколько градусов тело за дугу повернулось дальше, чем доска на канте повезла бы сама: столько он её докрутил.
+    Slip,
+    /// Ширина дуги, м: радиус, в среднем за неё.
+    Radius,
 }
 
-pub const MARKS: usize = 13;
+pub const MARKS: usize = 16;
+
+impl Mark {
+    /// Число всей дуги, а не позы в её глубине.
+    fn of_arc(self) -> bool {
+        const ARC: [Mark; 7] =
+            [Mark::Arc, Mark::Rough, Mark::Lean, Mark::LeanShare, Mark::Bend, Mark::Slip, Mark::Radius];
+        ARC.contains(&self)
+    }
+}
 
 /// Числа одного момента.
 pub type Marks = [Option<f32>; MARKS];
@@ -77,6 +92,9 @@ const ALL: [Mark; MARKS] = [
     Mark::Lean,
     Mark::LeanShare,
     Mark::Angle,
+    Mark::Bend,
+    Mark::Slip,
+    Mark::Radius,
 ];
 
 /// Все числа позы. `front` — какая нога впереди на доске.
@@ -97,7 +115,7 @@ pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
         },
         Mark::Thigh => both(&|side| Some(-pose.thigh(side)?.forward)),
         Mark::Angle => pose.angulation(),
-        Mark::Arc | Mark::Rough | Mark::Lean | Mark::LeanShare => None, // это числа поворота, а не позы
+        _ => None, // это числа всей дуги, а не позы
     })
 }
 
@@ -202,8 +220,95 @@ pub const SQUAT_SEEN: &[Rule] = &[
     rule("глубина", When::Rep, Mark::Thigh, Need::AtLeast(75.0), "Глубже.", "Глубина есть."),
 ];
 
+/// Человек выбрал, что оттачивать, — и тренер просит только об этом. Мягко на пятки: в первый день на склоне ровными так были две мягких дуги из
+/// трёх и одна жёсткая из шести.
+pub const HEELS: &[Rule] = &[rule(
+    "мягкий вход на пятки",
+    When::Heel,
+    Mark::Rough,
+    Need::AtMost(150.0),
+    "На пятках трясёт. Садись мягче.",
+    "Вот, не трясёт.",
+)];
+
+/// Разгрузка вверх и вниз. Ездок, который на смене канта разгибает колено на тридцать градусов, даёт на телефоне 18, на сорок пять — 26; а сами собой
+/// ноги за день на склоне дальше двенадцати ходили раз из десяти. Нарочно это ещё никто не показывал (#53): порог — на пробу.
+pub const UP: &[Rule] = &[rule(
+    "разгрузка вверх",
+    When::Turn,
+    Mark::Bend,
+    Need::AtMost(-12.0),
+    "Вставай на смене канта.",
+    "Вот, встал — и перекинул.",
+)];
+pub const DOWN: &[Rule] = &[rule(
+    "разгрузка вниз",
+    When::Turn,
+    Mark::Bend,
+    Need::AtLeast(12.0),
+    "Присядь на смене канта.",
+    "Да, снизу перекинул.",
+)];
+
+/// Карвинг: доску не крутят, она режет дугу сама, не шире своего выреза, — у обычной он метров восемь-девять, и ещё немного уходит на смену канта.
+/// За день обычного катания так выходила одна дуга из двенадцати. Чистую нитку от лёгкого подскальзывания телефон не отличает. Нужны спутники.
+pub const CARVE: &[Rule] = &[
+    rule(
+        "доска ведёт",
+        When::Turn,
+        Mark::Slip,
+        Need::AtMost(15.0),
+        "Не крути доску. Ляг и жди.",
+        "Ведёт, не скользит.",
+    ),
+    rule(
+        "дуга по вырезу",
+        When::Turn,
+        Mark::Radius,
+        Need::AtMost(11.0),
+        "Ложись на кант глубже.",
+        "Вот, по вырезу.",
+    ),
+];
+
 /// Правил ни в одной таблице не больше.
 pub const RULES: usize = 10;
+
+/// Что человек оттачивает на доске.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drill {
+    Heels,
+    Up,
+    Down,
+    Carve,
+}
+
+impl Drill {
+    pub const ALL: [Drill; 4] = [Drill::Heels, Drill::Up, Drill::Down, Drill::Carve];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Drill::Heels => "мягкий вход на пятки",
+            Drill::Up => "разгрузка вверх",
+            Drill::Down => "разгрузка вниз",
+            Drill::Carve => "карвинг",
+        }
+    }
+
+    pub fn rules(self) -> &'static [Rule] {
+        match self {
+            Drill::Heels => HEELS,
+            Drill::Up => UP,
+            Drill::Down => DOWN,
+            Drill::Carve => CARVE,
+        }
+    }
+
+    /// Слышно по тому, как трясёт: на мягком снегу судить не по чему.
+    pub fn by_ear(self) -> bool {
+        self == Drill::Heels
+    }
+}
 
 impl Sport {
     pub fn rules(self) -> &'static [Rule] {
@@ -293,6 +398,13 @@ impl Coach {
         Some(said)
     }
 
+    /// Вышло ли всё, о чём просит таблица. Судить не по чему — пусто.
+    pub fn met(&self, whens: &[When], marks: &Marks) -> Option<bool> {
+        let asked = self.rules.iter().filter(|rule| whens.contains(&rule.when));
+        let seen = asked.filter_map(|rule| Some(rule.need.met(marks[rule.mark as usize]?)));
+        seen.reduce(|all, met| all && met)
+    }
+
     /// То, над чем работаем: вышло — похвалить, нет — напомнить или оставить.
     fn working(&mut self, at_us: i64, fresh: &[Option<bool>; RULES]) -> Option<&'static str> {
         let place = self.focus?;
@@ -324,8 +436,7 @@ impl Coach {
         }
         let place = (0..self.rules.len()).find(|&place| {
             let tally = &self.tallies[place];
-            let arcs = matches!(self.rules[place].mark, Mark::Arc | Mark::Rough | Mark::LeanShare);
-            let (look, bad) = if arcs { LOOK_AT_ARCS } else { LOOK };
+            let (look, bad) = if self.rules[place].mark.of_arc() { LOOK_AT_ARCS } else { LOOK };
             let seen = (tally.past & ((1 << look) - 1)).count_ones();
             fresh[place] == Some(false) && tally.asked < TRIES && seen >= bad
         })?;
@@ -419,6 +530,25 @@ mod tests {
             asked += coach.look(number * 4_000_000, &[When::Heel, When::Turn], &heel(10.0)).iter().count();
         }
         assert_eq!(asked, usize::from(TRIES));
+    }
+
+    #[test]
+    fn a_drill_judges_only_what_it_is_about() {
+        let with = |mark: Mark, value| {
+            let mut marks = heel(10.0); // колени прямые, но об этом его не просили
+            marks[mark as usize] = Some(value);
+            marks
+        };
+        let met = |drill: Drill, when, marks| Coach::by(drill.rules()).met(&[When::Turn, when], &marks);
+        assert_eq!(met(Drill::Up, When::Heel, with(Mark::Bend, -18.0)), Some(true));
+        assert_eq!(met(Drill::Up, When::Toe, with(Mark::Bend, 3.0)), Some(false));
+        assert_eq!(met(Drill::Down, When::Toe, with(Mark::Bend, 18.0)), Some(true));
+        assert_eq!(met(Drill::Heels, When::Heel, with(Mark::Rough, 120.0)), Some(true));
+        assert_eq!(met(Drill::Heels, When::Toe, with(Mark::Rough, 120.0)), None); // на носках не просили
+        assert_eq!(met(Drill::Carve, When::Heel, heel(10.0)), None); // спутников не слышно
+        for drill in Drill::ALL {
+            assert!(!drill.rules().is_empty() && drill.rules().len() <= RULES);
+        }
     }
 
     #[test]

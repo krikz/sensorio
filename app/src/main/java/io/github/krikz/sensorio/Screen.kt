@@ -61,7 +61,7 @@ class Hands(
     val sport: (Sport) -> Unit,
     val front: (Boolean) -> Unit,
     val pocket: (Pocket) -> Unit,
-    val lesson: (Boolean) -> Unit,
+    val drill: (Drill) -> Unit,
     val show: (Boolean) -> Unit,
     val mapped: (Boolean) -> Unit,
     val look: (Descent) -> Unit,
@@ -142,10 +142,16 @@ private fun Ready(now: State, hands: Hands) {
     } else {
         Named("Телефон") { Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket) }
         if (now.sport == Sport.Board && now.pocket != Pocket.Hands) {
-            val words = if (now.lesson) "Дзынь за каждую ровную дугу на пятках. Не надо" else "Урок: дзынь за каждую ровную дугу на пятках"
-            Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.lesson(!now.lesson) }.padding(vertical = 6.dp))
-            val asked = if (now.show) "Попрошу показать: вверх, вниз, карвинг. Не надо" else "Показать тренеру повороты: вверх, вниз, карвинг"
+            Named("Оттачиваем") {
+                Choice(Drill.entries, now.drill, { it.title }, hands.drill)
+                if (now.drill.hint.isNotEmpty()) Words(now.drill.hint, Mist, 15.sp)
+            }
+            val kinds = "вверх, вниз, карвинг, восьмёрка"
+            val asked = if (now.show) "Попрошу показать: $kinds. Не надо" else "Показать тренеру повороты: $kinds"
             Words(asked, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.show(!now.show) }.padding(vertical = 6.dp))
+            if (now.pocket == Pocket.Chest && (now.show || now.drill.knee)) {
+                Words("С груди колена не видно: положи телефон в карман штанов", Berry, 15.sp)
+            }
         }
         val words = if (now.mapped) "Путь записываю, для карты спуска. Не надо" else "Записывать путь, для карты спуска"
         Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.mapped(!now.mapped) }.padding(vertical = 6.dp))
@@ -487,7 +493,8 @@ private fun <T> Choice(all: List<T>, chosen: T, name: (T) -> String, choose: (T)
                     .clickable(role = Role.RadioButton) { choose(one) }.padding(vertical = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Words(name(one), if (on) Ink else Snow, 17.sp, weight = if (on) FontWeight.Bold else FontWeight.Normal)
+                val size = if (all.size > 4) 15.sp else 17.sp // «карвинг» впятером на одной строке
+                Words(name(one), if (on) Ink else Snow, size, weight = if (on) FontWeight.Bold else FontWeight.Normal)
             }
         }
     }

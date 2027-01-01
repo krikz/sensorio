@@ -36,8 +36,14 @@ class MainActivity : ComponentActivity() {
                     sport = trainer::sport,
                     front = trainer::front,
                     pocket = trainer::pocket,
-                    lesson = trainer::lesson,
-                    show = trainer::show,
+                    drill = { one ->
+                        trainer.drill(one)
+                        if (one == Drill.Carve) mapForCarving()
+                    },
+                    show = { on ->
+                        trainer.show(on)
+                        if (on) mapForCarving()
+                    },
                     mapped = { on -> if (on) askPlace.launch(PLACE) else trainer.mapped(false, true) },
                     look = trainer::look,
                     wear = trainer::wear,
@@ -65,6 +71,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updater() = (application as App).updater
+
+    /** Ведёт доска или скользит, видно только вместе со спутниками. */
+    private fun mapForCarving() {
+        if (!trainer().state.value.mapped) askPlace.launch(PLACE)
+    }
 
     override fun onStop() {
         trainer().search(false)
