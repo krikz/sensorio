@@ -51,6 +51,7 @@ adb emu sensor set pressure 800 # две тысячи метров; постав
 adb shell pm grant $name android.permission.ACCESS_COARSE_LOCATION
 adb shell pm grant $name android.permission.ACCESS_FINE_LOCATION
 adb emu geo fix 40 43 2000
+press "Урок[^\"]*"
 press "Записывать путь[^\"]*"
 press Поехали
 sleep 5
@@ -93,7 +94,8 @@ grep -qE "Путь [1-9][0-9]+ м, быстрее всего" screens/pocket.xml
 adb shell cmd sensorservice set-uid-state $name idle
 sleep 3
 adb shell cmd sensorservice reset-uid-state $name
-adb logcat -d | grep "неслышный звук"
+adb logcat -d | grep "звук: hush.ogg"
+adb logcat -d | grep -c "звук: ding.ogg" # раз — когда включили урок, и за ровные дуги
 press Стоп 900
 sleep 2
 shot 9-today

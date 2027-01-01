@@ -6,7 +6,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
-import android.util.Log
 import java.io.BufferedReader
 import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +55,11 @@ class Trainer(private val context: Context) {
     fun mapped(on: Boolean, allowed: Boolean) {
         choose { it.copy(mapped = on && allowed) }
         screen.update { it.copy(trouble = if (on && !allowed) "Без места карты не будет: разреши его в настройках." else null) }
+    }
+
+    fun lesson(on: Boolean) {
+        choose { it.copy(lesson = on) }
+        if (on) voice.ding() // пусть знает, чего ждать
     }
 
     /** Датчик с этим адресом надет сюда; пусто — ни на кого. */
@@ -134,6 +138,7 @@ class Trainer(private val context: Context) {
         sport = Sport.entries[saved.getInt("sport", 0)],
         leftFront = saved.getBoolean("leftFront", true),
         pocket = Pocket.entries[saved.getInt("pocket", 0)],
+        lesson = saved.getBoolean("lesson", false),
         mapped = saved.getBoolean("mapped", false),
         worn = saved.getStringSet("worn", emptySet()).orEmpty().mapNotNull { row ->
             val (address, name, place) = row.split("|").takeIf { it.size == 3 } ?: return@mapNotNull null
@@ -150,6 +155,7 @@ class Trainer(private val context: Context) {
             .putInt("sport", now.sport.ordinal)
             .putBoolean("leftFront", now.leftFront)
             .putInt("pocket", now.pocket.ordinal)
+            .putBoolean("lesson", now.lesson)
             .putBoolean("mapped", now.mapped)
             .putStringSet("worn", now.worn.map { "${it.address}|${it.name}|${it.place?.ordinal ?: ""}" }.toSet())
             .apply()
@@ -167,7 +173,8 @@ class Trainer(private val context: Context) {
             }
             open(now.sport, now.leftFront)
             val stance = if (now.leftFront) "левая" else "правая"
-            record = Recorder(context, "${now.sport}, $stance впереди, ${BuildConfig.VERSION_NAME}, ${Build.MODEL}")
+            val lesson = if (now.lesson) ", урок" else ""
+            record = Recorder(context, "${now.sport}, $stance впереди, ${BuildConfig.VERSION_NAME}, ${Build.MODEL}$lesson")
             if (!radio.want(sensors.values.map { it.address })) {
                 screen.update { it.copy(trouble = "Включи Bluetooth: датчиков не слышно.") }
             }
@@ -374,7 +381,6 @@ class Trainer(private val context: Context) {
         val why = Hush.due(SystemClock.elapsedRealtime(), heardMs, voice.soundedMs) ?: return
         voice.hush()
         record?.hushed(nowUs(), why)
-        Log.i("sensorio", "неслышный звук: $why")
     }
 
     private fun advance(atUs: Long) {
@@ -439,6 +445,7 @@ class Trainer(private val context: Context) {
                     if (marks.isNull("knee")) null else marks.getInt("knee"),
                 )
                 screen.update { it.copy(turns = (it.turns + row).takeLast(12)) }
+                if (screen.value.lesson && row.side == HEELS && marks.optDouble("rough") <= SMOOTH) voice.ding()
             }
             "rep" -> {
                 screen.update { it.copy(reps = told.getInt("count")) }
@@ -490,6 +497,10 @@ class Trainer(private val context: Context) {
         /** Чисел в посадке одного датчика. */
         const val MOUNT = 9
         const val STEP_MS = 100L
+
+        /** Ровная дуга на пятках: трясёт против прошлой, на носках, не сильнее, %. В первый день на склоне такой была каждая третья. */
+        const val HEELS = "пятки"
+        const val SMOOTH = 140.0
 
         // состояние из объявления датчика, firmware/src/link.c
         const val PLUGGED = 1

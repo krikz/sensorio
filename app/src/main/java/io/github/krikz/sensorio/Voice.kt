@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
@@ -24,7 +25,7 @@ class Voice(private val context: Context) {
     private val waiting = ArrayDeque<String>()
     private var speaking = false
     private var player: MediaPlayer? = null
-    private var whisper: MediaPlayer? = null
+    private var bell: MediaPlayer? = null
     private var systemReady = false
 
     /** Когда приложение звучало само, мс от включения телефона. Голос системы не в счёт: там звучит не оно. */
@@ -64,11 +65,18 @@ class Voice(private val context: Context) {
         }
     }
 
-    /** Прозвучать так, чтобы никто не услышал, и музыку не тронуть. Зачем — [Hush]. */
-    fun hush() {
+    /** Прозвучать так, чтобы никто не услышал. Зачем — [Hush]. */
+    fun hush() = aside("hush.ogg")
+
+    /** «Дзынь» — вышло. */
+    fun ding() = aside("ding.ogg")
+
+    /** Мимо очереди слов и не трогая музыку. */
+    private fun aside(name: String) {
+        Log.i("sensorio", "звук: $name")
         main.post {
-            whisper?.release()
-            whisper = sound("hush.ogg") {}
+            bell?.release()
+            bell = sound(name) {}
         }
     }
 
