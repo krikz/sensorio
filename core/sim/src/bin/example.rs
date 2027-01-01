@@ -40,6 +40,31 @@ fn ride(second: f64) -> Angles {
     }
 }
 
+/// Путь со спутников, раз в секунду: едет боком, куда смотрит левое плечо, под гору в двенадцать градусов, то быстрее, то тише. Место —
+/// посреди океана, где сходятся нулевые меридиан и экватор: ничьё.
+fn way() -> Vec<(i64, String)> {
+    const STEPS: usize = 100;
+    let (mut course, mut way, mut east, mut north, mut rows) = (0.0_f64, 0.0_f64, 0.0, 0.0, Vec::new());
+    for step in 0..(START_S + RIDE_S) as usize * STEPS {
+        let (second, dt) = (step as f64 / STEPS as f64, 1.0 / STEPS as f64);
+        let rides = second > START_S;
+        let now = ride((second - START_S).max(0.0));
+        let speed = if rides { now.speed[1] * (1.0 + 0.5 * ((second - START_S) * 0.25).sin()) } else { 0.0 };
+        course += if rides { now.yaw * dt } else { 0.0 };
+        let (aside, along) = course.to_radians().sin_cos();
+        (east, north, way) = (east - aside * speed * dt, north + along * speed * dt, way + along * speed * dt);
+        if step % STEPS == 0 {
+            let (at_us, metre) = ((second * 1e6) as i64, 1.0 / 111_194.9);
+            let high = 2000.0 - way * 12.0_f64.to_radians().tan();
+            rows.push((
+                at_us,
+                format!("L,{at_us},{:.7},{:.7},{high:.1},{speed:.1},0.0,3.0,5.0", north * metre, east * metre),
+            ));
+        }
+    }
+    rows
+}
+
 const PLACES: [Place; 6] = [LEGS[0], LEGS[1], LEGS[2], LEGS[3], LEGS[4], Place::RightArm];
 
 fn main() {
@@ -62,6 +87,7 @@ fn main() {
         let at_us = (second * 1e6) as i64;
         rows.push((at_us, format!("C,{at_us},{what}")));
     }
+    rows.extend(way());
     rows.sort_by_key(|(at_us, _)| *at_us);
     // запись начинается с примерки: первые секунды датчики просто лежат
     let begin = ((FIT_S - 1.0) * 1e6) as i64;
@@ -76,6 +102,16 @@ fn main() {
 mod tests {
     use super::*;
     use sensorio_motion::coach::BOARD;
+
+    #[test]
+    fn the_example_goes_downhill() {
+        let rows = way();
+        let high = |row: &(i64, String)| row.1.split(',').nth(4).unwrap().parse::<f64>().unwrap();
+        println!("{:?}\n{:?}", rows[20], rows.last());
+        assert_eq!(rows.len(), 66);
+        assert!(rows.windows(2).all(|pair| high(&pair[1]) <= high(&pair[0])));
+        assert!((60.0..100.0).contains(&(2000.0 - high(rows.last().unwrap()))));
+    }
 
     #[test]
     fn the_example_tells_its_story() {

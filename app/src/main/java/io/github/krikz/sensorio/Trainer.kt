@@ -34,6 +34,9 @@ class Trainer(private val context: Context) {
         record?.spot(atUs, spot)
         screen.update { it.copy(trip = trip) }
     }
+    /** Путь за день — и тот, что сейчас пишется: у примера он свой. */
+    private val track = Track()
+    private var drawn = track
     private var core = 0L
     private var check = 0L
     private var record: Recorder? = null
@@ -57,6 +60,19 @@ class Trainer(private val context: Context) {
     fun mapped(on: Boolean, allowed: Boolean) {
         choose { it.copy(mapped = on && allowed) }
         screen.update { it.copy(trouble = if (on && !allowed) "Без места карты не будет: разреши его в настройках." else null) }
+    }
+
+    /** Показать сегодняшний спуск ещё раз: его путь помним, пока приложение живо. */
+    fun look(one: Descent) {
+        work.post {
+            fun us(ms: Long) = nowUs() - (System.currentTimeMillis() - ms) * 1000
+            val slope = track.between(us(one.fromMs), us(one.toMs))
+            val number = screen.value.day.descents.indexOf(one) + 1
+            screen.update {
+                if (slope == null) it.copy(trouble = "Путь этого спуска не записан.") else
+                    it.copy(trouble = null, report = Report("$number-й спуск", emptyList(), slope))
+            }
+        }
     }
 
     fun lesson(on: Boolean) {
@@ -118,6 +134,7 @@ class Trainer(private val context: Context) {
     fun example() {
         work.post {
             if (core != 0L || check != 0L) return@post
+            drawn = Track()
             open(Sport.Board, true)
             example = Recorder.open(context.assets.open("example.rec")).also { it.readLine() }
             screen.update { it.copy(example = true, stage = Stage.Fitting) }
@@ -173,6 +190,7 @@ class Trainer(private val context: Context) {
                 screen.update { it.copy(trouble = "Слушать некого: положи телефон в карман или надень датчики.") }
                 return@post
             }
+            drawn = track
             open(now.sport, now.leftFront)
             val stance = if (now.leftFront) "левая" else "правая"
             val lesson = if (now.lesson) ", урок" else ""
@@ -279,9 +297,11 @@ class Trainer(private val context: Context) {
 
     private fun placed(atUs: Long, spot: Location) {
         if (core == 0L) return
-        val metres = if (spot.hasAltitude()) spot.altitude.toFloat() else Float.NaN
+        val high = if (spot.hasAltitude()) spot.altitude.toFloat() else Float.NaN
         val closeM = if (spot.hasVerticalAccuracy()) spot.verticalAccuracyMeters else Float.NaN
-        Core.placed(core, atUs, metres, closeM, if (spot.hasSpeed()) spot.speed else Float.NaN)
+        val speed = if (spot.hasSpeed()) spot.speed else Float.NaN
+        Core.placed(core, atUs, high, closeM, speed)
+        drawn.passed(atUs, spot.latitude, spot.longitude, high, closeM, speed)
     }
 
     private fun found(address: String, name: String, battery: Int?, state: Int) {
@@ -427,6 +447,10 @@ class Trainer(private val context: Context) {
                     Core.packet(core, place.toInt(), Recorder.bytes(hex), atUs)
                     advance(atUs)
                 }
+                "L" -> {
+                    val told = rest.split(",").map { it.toDouble() }
+                    drawn.passed(atUs, told[0], told[1], told[2].toFloat(), told[6].toFloat(), told[3].toFloat())
+                }
                 "C" -> {
                     val what = rest.substringBefore(' ')
                     worn = rest.substringAfter(' ', "0").toInt()
@@ -462,7 +486,8 @@ class Trainer(private val context: Context) {
             }
             "run", "descent" -> {
                 val rows = told.getJSONArray("rows")
-                val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) })
+                val slope = drawn.between(told.getLong("from_us"), told.getLong("to_us"))
+                val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) }, slope)
                 screen.update { it.copy(report = report, turns = emptyList()) }
                 if (told.getBoolean("aloud")) voice.say(report.say) // на «Стоп» — только весь спуск, без последнего куска
                 if (example == null) today(told, stopped)

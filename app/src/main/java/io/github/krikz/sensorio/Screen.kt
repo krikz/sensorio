@@ -5,11 +5,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,6 +26,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,8 +35,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -45,6 +51,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -56,6 +63,7 @@ class Hands(
     val pocket: (Pocket) -> Unit,
     val lesson: (Boolean) -> Unit,
     val mapped: (Boolean) -> Unit,
+    val look: (Descent) -> Unit,
     val wear: (String, Place?) -> Unit,
     val update: (String) -> Unit,
     val check: (String) -> Unit,
@@ -91,7 +99,7 @@ fun Screen(now: State, news: News, hands: Hands) {
                     news.fresh?.let { Renewal(it, news, hands.renew) }
                     Ready(now, hands)
                 }
-                else -> Going(now)
+                else -> Going(now, hands)
             }
         }
         now.trouble?.let { Words(it, Berry, 17.sp, Modifier.padding(vertical = 8.dp)) }
@@ -119,7 +127,7 @@ private fun Renewal(fresh: Fresh, news: News, renew: () -> Unit) {
 private fun Ready(now: State, hands: Hands) {
     Words("Sensorio", Snow, 30.sp, weight = FontWeight.Bold)
     now.report?.let { Summary(it) }
-    if (now.sport != Sport.Squat) Today(now.day)
+    if (now.sport != Sport.Squat) Today(now.day, hands.look)
     if (now.record.isNotEmpty()) {
         Words("Отправить запись", Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.share(now.record) }.padding(vertical = 6.dp))
     }
@@ -213,8 +221,54 @@ private fun Summary(report: Report) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Words(report.say, Snow, 19.sp)
+        report.slope?.let { Relief(it) }
         report.rows.forEach { Words(it, Mist, 16.sp) }
     }
+}
+
+/** Спуск в объёме: занавес от следа до низа, цвет — скорость, белая точка — старт. Провёл пальцем вбок — повернул. */
+@Composable
+private fun Relief(slope: Slope) {
+    var turn by remember(slope) { mutableFloatStateOf(0f) }
+    val drag = Modifier.pointerInput(slope) {
+        detectHorizontalDragGestures { change, moved ->
+            change.consume()
+            turn -= moved / size.width * PI.toFloat()
+        }
+    }
+    Canvas(Modifier.fillMaxWidth().aspectRatio(WIDE / (slope.tall + WIDE - 2)).then(drag)) {
+        val unit = size.width / WIDE
+        fun at(x: Float, y: Float) = center + Offset(x * unit, y * unit)
+        val seen = slope.seen(turn)
+        val tones = slope.spots.map { tone(it.speed / slope.fastest) }
+        (1 until seen.size).sortedByDescending { seen[it].deep }.forEach { // дальнее — первым
+            val (one, next) = seen[it - 1] to seen[it]
+            val curtain = Path().apply {
+                moveTo(at(one.x, one.y))
+                listOf(at(next.x, next.y), at(next.x, next.floor), at(one.x, one.floor)).forEach(::lineTo)
+                close()
+            }
+            drawPath(curtain, tones[it].copy(alpha = 0.22f))
+            drawLine(tones[it], at(one.x, one.y), at(next.x, next.y), 4.dp.toPx(), StrokeCap.Round)
+        }
+        drawCircle(Snow, 6.dp.toPx(), at(seen.first().x, seen.first().y))
+    }
+    Words(slope.told(), Mist, 16.sp)
+}
+
+private fun Path.moveTo(to: Offset) = moveTo(to.x, to.y)
+
+private fun Path.lineTo(to: Offset) = lineTo(to.x, to.y)
+
+/** Сколько радиусов пути помещается в ширину картинки: два и поля. */
+private const val WIDE = 2.1f
+
+/** Скорость цветом: тихо — синий, быстрее всего — красный. */
+private fun tone(share: Float): Color {
+    val tones = listOf(Color(0xFF4C8DFF), Grass, Sun, Berry)
+    val at = share.coerceIn(0f, 1f) * (tones.size - 1)
+    val from = at.toInt().coerceAtMost(tones.size - 2)
+    return lerp(tones[from], tones[from + 1], at - from)
 }
 
 // ---------------------------------------------------------------------- проверка датчика
@@ -252,7 +306,7 @@ private fun Checking(check: Check, hands: Hands) {
 // ---------------------------------------------------------------------- в деле
 
 @Composable
-private fun Going(now: State) {
+private fun Going(now: State, hands: Hands) {
     if (now.example) Words("Пример: записанная поездка", Mist, 15.sp)
     val title = if (now.stage == Stage.Fitting) "Примерка" else now.sport.title
     Words(title, Snow, 26.sp, weight = FontWeight.Bold)
@@ -275,12 +329,12 @@ private fun Going(now: State) {
         now.report == null -> Words("Поворотов пока нет. Убери телефон в карман и поезжай.", Mist, 16.sp)
     }
     now.report?.let { Summary(it) }
-    if (now.sport != Sport.Squat && !now.example) Today(now.day)
+    if (now.sport != Sport.Squat && !now.example) Today(now.day, hands.look)
 }
 
-/** Спуски за сегодня, последний сверху: «3. 13:40 — 198 поворотов за 8 минут». */
+/** Спуски за сегодня, последний сверху: «3. 13:40 — 198 поворотов за 8 минут». Нажал на спуск — увидел его склон. */
 @Composable
-private fun Today(day: Day) {
+private fun Today(day: Day, look: (Descent) -> Unit) {
     if (day.date != LocalDate.now() || day.descents.isEmpty()) return
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val descents = counted(day.descents.size, "спуск", "спуска", "спусков")
@@ -288,7 +342,8 @@ private fun Today(day: Day) {
         day.descents.withIndex().reversed().forEach { (number, one) ->
             val began = Instant.ofEpochMilli(one.fromMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("H:mm"))
             val minutes = ((one.toMs - one.fromMs) / 60_000f).roundToInt().coerceAtLeast(1)
-            Words("${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}", Mist, 16.sp)
+            val words = "${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}"
+            Words(words, Mist, 16.sp, Modifier.fillMaxWidth().clickable(role = Role.Button) { look(one) }.padding(vertical = 3.dp))
         }
     }
 }
@@ -296,10 +351,7 @@ private fun Today(day: Day) {
 private fun turns(count: Int) = counted(count, "поворот", "поворота", "поворотов")
 
 /** «Путь 1,2 км, быстрее всего — 34 км/ч». */
-private fun told(trip: Trip): String {
-    val way = if (trip.metres < 1000) "${trip.metres.toInt()} м" else String.format(Locale.ROOT, "%.1f км", trip.metres / 1000).replace('.', ',')
-    return "Путь $way, быстрее всего — ${(trip.fastest * 3.6f).toInt()} км/ч"
-}
+private fun told(trip: Trip) = "Путь ${way(trip.metres)}, быстрее всего — ${(trip.fastest * 3.6f).toInt()} км/ч"
 
 /** Повороты, последний сверху: сколько длился каждый. Ровный ритм — полоски одной длины. */
 @Composable

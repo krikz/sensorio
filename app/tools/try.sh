@@ -41,6 +41,9 @@ grep -E "FATAL EXCEPTION|UnsatisfiedLink" screens/log.txt && exit 1
 words ui
 grep -q "поворот" screens/ui.xml
 grep -q "колени на пятках: " screens/ui.xml
+grep -oE 'text="[0-9]+ м вниз · путь [0-9]+ м · до [0-9]+ км/ч"' screens/ui.xml # спуск в объёме
+adb shell input swipe 300 900 800 900 300 # повернуть его пальцем
+shot 6-turned
 # и сам телефон — датчик: у эмулятора гироскоп есть
 adb shell pm grant $name android.permission.POST_NOTIFICATIONS
 adb shell input keyevent KEYCODE_HOME
