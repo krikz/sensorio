@@ -1,9 +1,16 @@
 package io.github.krikz.sensorio
 
 import java.time.LocalDate
+import kotlin.math.max
 
-/** Спуск — или его кусок до остановки: когда начался и кончился, мс от 1970 года, и сколько в нём поворотов. */
-data class Descent(val fromMs: Long, val toMs: Long, val turns: Int)
+/**
+ * Спуск — или его кусок до остановки: когда начался и кончился, мс от 1970 года, и сколько в нём поворотов. Видели его спутники — ещё и на
+ * сколько метров вниз и как быстро, км/ч; не видели — нули.
+ */
+data class Descent(val fromMs: Long, val toMs: Long, val turns: Int, val drop: Int = 0, val fastest: Int = 0) {
+    /** Поехал дальше: [next] — следующий кусок. */
+    fun and(next: Descent) = Descent(fromMs, next.toMs, turns + next.turns, drop + next.drop, max(fastest, next.fastest))
+}
 
 /**
  * Спуски одного дня: переживают и «Стоп», и перезапуск. Спуск — от подъёмника до подъёмника, как в ядре: постоял посреди горы или нажал
@@ -13,13 +20,13 @@ data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), v
     /** Сколько спусков было до нынешнего: следующий номер скажет ядро. */
     val done: Int get() = if (open) descents.size - 1 else descents.size
     val turns: Int get() = descents.sumOf { it.turns }
+    val drop: Int get() = descents.sumOf { it.drop }
 
     /** Проехал ещё кусок — сегодня, если [today] не сменилось. */
     fun rode(piece: Descent, today: LocalDate): Day {
         val day = on(today)
         val last = day.descents.lastOrNull()?.takeIf { day.open && piece.fromMs - it.toMs < LIFT_MS }
-        val descents = if (last == null) day.descents + piece else
-            day.descents.dropLast(1) + Descent(last.fromMs, piece.toMs, last.turns + piece.turns)
+        val descents = if (last == null) day.descents + piece else day.descents.dropLast(1) + last.and(piece)
         return Day(today, descents, open = true)
     }
 
@@ -30,7 +37,8 @@ data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), v
     fun on(today: LocalDate): Day = if (date == today) this else Day(today)
 
     /** Одной строкой, чтобы сохранить. */
-    fun saved(): String = (listOf("$date $open") + descents.map { "${it.fromMs} ${it.toMs} ${it.turns}" }).joinToString("\n")
+    fun saved(): String =
+        (listOf("$date $open") + descents.map { "${it.fromMs} ${it.toMs} ${it.turns} ${it.drop} ${it.fastest}" }).joinToString("\n")
 
     companion object {
         /** Не ехал столько — был на подъёмнике, мс: `LIFT_US` в ядре. */
@@ -39,7 +47,10 @@ data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), v
         /** Сохранённое, если оно сегодняшнее и целое. */
         fun read(saved: String?, today: LocalDate): Day = runCatching {
             val rows = saved.orEmpty().lines().map { it.split(" ") }
-            val descents = rows.drop(1).map { (from, to, turns) -> Descent(from.toLong(), to.toLong(), turns.toInt()) }
+            val descents = rows.drop(1).map { row ->
+                fun later(at: Int) = row.getOrElse(at) { "0" }.toInt() // прежние версии писали только повороты
+                Descent(row[0].toLong(), row[1].toLong(), row[2].toInt(), later(3), later(4))
+            }
             Day(LocalDate.parse(rows[0][0]), descents, rows[0][1].toBoolean()).on(today)
         }.getOrDefault(Day(today))
     }

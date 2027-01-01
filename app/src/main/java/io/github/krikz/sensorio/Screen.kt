@@ -332,17 +332,19 @@ private fun Going(now: State, hands: Hands) {
     if (now.sport != Sport.Squat && !now.example) Today(now.day, hands.look)
 }
 
-/** Спуски за сегодня, последний сверху: «3. 13:40 — 198 поворотов за 8 минут». Нажал на спуск — увидел его склон. */
+/** Спуски за сегодня, последний сверху: «3. 13:40 — 198 поворотов за 8 минут, 570 м вниз, до 57 км/ч». Нажал — увидел его склон. */
 @Composable
 private fun Today(day: Day, look: (Descent) -> Unit) {
     if (day.date != LocalDate.now() || day.descents.isEmpty()) return
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val descents = counted(day.descents.size, "спуск", "спуска", "спусков")
-        Words("Сегодня: $descents, ${turns(day.turns)}", Snow, 18.sp, weight = FontWeight.Bold)
+        val down = if (day.drop > 0) ", ${way(day.drop.toFloat())} вниз" else ""
+        Words("Сегодня: $descents, ${turns(day.turns)}$down", Snow, 18.sp, weight = FontWeight.Bold)
         day.descents.withIndex().reversed().forEach { (number, one) ->
             val began = Instant.ofEpochMilli(one.fromMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("H:mm"))
             val minutes = ((one.toMs - one.fromMs) / 60_000f).roundToInt().coerceAtLeast(1)
-            val words = "${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}"
+            val seen = if (one.drop > 0) ", ${one.drop} м вниз, до ${one.fastest} км/ч" else ""
+            val words = "${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}$seen"
             Words(words, Mist, 16.sp, Modifier.fillMaxWidth().clickable(role = Role.Button) { look(one) }.padding(vertical = 3.dp))
         }
     }
