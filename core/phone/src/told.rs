@@ -25,6 +25,7 @@ fn on(place: Place) -> &'static str {
         Place::Chest => "на груди",
         Place::LeftArm => "на левой руке",
         Place::RightArm => "на правой руке",
+        Place::Board => "на доске",
     }
 }
 
@@ -247,6 +248,11 @@ fn details(run: &Run, sport: Sport, front: Side) -> String {
             name(first.other()).1,
             seconds(arcs(first.other()))
         );
+        let edge = |side| (arcs(side).edge / f32::from(arcs(side).count)).round();
+        if edge(first) > 0.0 && edge(first.other()) > 0.0 {
+            let (one, other) = (edge(first), edge(first.other()));
+            said += &format!(" Кант {} {one}°, {} {other}°.", name(first).1, name(first.other()).1);
+        }
         let rough = [first, first.other()]
             .into_iter()
             .find_map(|side| rougher(arcs(side), arcs(side.other())).map(|times| (name(side).0, times)));
@@ -380,6 +386,13 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(&line).unwrap()["aloud"].as_bool().unwrap()
         });
         assert_eq!(aloud, [false, true]);
+    }
+
+    #[test]
+    fn a_sensor_on_the_board_tells_the_edge() {
+        let on = |edge| Arcs { edge, ..arcs(7, 10.5) };
+        let told = spoken(&Run { left: on(287.0), right: on(322.0), ..Run::default() }, Sport::Board, Side::Left);
+        assert!(told.ends_with(" на носках — 1,5 секунды. Кант на пятках 41°, на носках 46°."), "{told}");
     }
 
     #[test]

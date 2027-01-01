@@ -16,6 +16,7 @@ fn carving(heel: impl Fn(f64) -> f64) -> impl Fn(f64) -> Angles {
         let pull = 9.81 * (0.8 * lean).to_radians().tan();
         Angles {
             shank: [lean + 6.0, lean + 4.0],
+            board: if way > 0.0 { lean } else { 1.25 * lean }, // на носках голени давят в язычки: доска стоит круче
             thigh: [lean + 6.0 - knee, lean + 4.0 - knee - 3.0],
             pelvis: 12.0 + 0.45 * lean,
             chest: 20.0 + 0.4 * lean,
@@ -147,6 +148,40 @@ fn one_sensor_on_the_belt_still_counts_turns() {
     let sides = sides(&story);
     assert!((19..=20).contains(&sides.len()), "{sides:?}");
     assert!(sides.windows(2).all(|pair| pair[0] != pair[1]));
+}
+
+/// Один датчик — на доске, между креплениями: приседать незачем, хватит постоять.
+#[test]
+fn one_sensor_on_the_board_knows_the_edge() {
+    for (front, seed) in [(Side::Left, 31), (Side::Right, 32)] {
+        let way = if front == Side::Left { 1.0 } else { -1.0 };
+        let regular = carving(|_| 60.0);
+        let ride = move |second| {
+            let mut now = regular(second);
+            (now.yaw, now.speed) = (way * now.yaw, [0.0, way * 9.0]);
+            now
+        };
+        let story = Setup { front, places: &[Place::Board], seed, ..Setup::default() }.ride(40.5, ride);
+        assert!(story.events.iter().any(|(_, event)| *event == Event::Fitted { without: [false; PLACES] }));
+        assert!(story.events.iter().all(|(_, event)| *event != Event::Say("Хорошо. Теперь три раза присядь, руки вперёд.")));
+        let edge = story.error(|pose| Some(pose.lean(Place::Board)?.forward), |real| real.board);
+        let run = story.trainer.summary();
+        let [heel, toe] = [front, front.other()].map(|side| if side == Side::Left { run.left } else { run.right });
+        let most = [heel, toe].map(|arcs| arcs.edge / f32::from(arcs.count));
+        println!("{front:?}: кант {edge:.1?}, в глубине дуг {most:.0?}, дуг {} и {}", heel.count, toe.count);
+        assert!(edge.0 < 5.0 && run.turns() == 20, "{edge:?}, {run:?}");
+        assert!((38.0..52.0).contains(&most[0]) && (48.0..64.0).contains(&most[1]), "{most:?}");
+    }
+}
+
+#[test]
+fn the_board_and_the_shins_together_show_angulation() {
+    let places = [&LEGS[..], &[Place::Board]].concat();
+    let story = Setup { places: &places, seed: 33, ..Setup::default() }.ride(40.0, carving(|_| 60.0));
+    let real = |now: &Angles| now.board - (now.shank[0] + now.shank[1]) / 2.0;
+    let error = story.error(|pose| pose.angulation(), real);
+    println!("ангуляция {error:.1?}");
+    assert!(error.0 < 6.0, "{error:?}");
 }
 
 #[test]

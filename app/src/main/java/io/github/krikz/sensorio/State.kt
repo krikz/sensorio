@@ -14,6 +14,7 @@ enum class Place(val title: String) {
     Chest("грудь"),
     LeftArm("левая рука"),
     RightArm("правая рука"),
+    Board("доска"),
 }
 
 /** Где лежит телефон. */

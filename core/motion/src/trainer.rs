@@ -157,6 +157,8 @@ pub struct Arcs {
     /// Насколько в среднем заваливался, °, — и по скольким дугам: в первых ещё не ясно. Не видно — пусто.
     pub lean: Option<f32>,
     pub leaned: u16,
+    /// Как круто стояла на канте сама доска, °, — если на ней есть датчик: сумма по поворотам.
+    pub edge: f32,
 }
 
 impl Arcs {
@@ -167,8 +169,8 @@ impl Arcs {
             (one, other) => one.or(other),
         };
         self.leaned += next.leaned;
-        (self.count, self.seconds, self.rough) =
-            (self.count + next.count, self.seconds + next.seconds, self.rough + next.rough);
+        (self.count, self.seconds) = (self.count + next.count, self.seconds + next.seconds);
+        (self.rough, self.edge) = (self.rough + next.rough, self.edge + next.edge);
     }
 }
 
@@ -200,7 +202,7 @@ impl Run {
         self.chain >= CHAIN || self.turns() >= RUN_TURNS && 4 * self.swaps >= 3 * (self.turns() - 1)
     }
 
-    fn add(&mut self, turn: &Turn, lean: Option<f32>) {
+    fn add(&mut self, turn: &Turn, lean: Option<f32>, by_board: bool) {
         if self.turns() == 0 {
             self.from_us = turn.from_us;
         }
@@ -213,6 +215,7 @@ impl Run {
             arcs.leaned += 1;
             arcs.lean = Some(arcs.lean.map_or(lean, |mean| mean + (lean - mean) / f32::from(arcs.leaned)));
         }
+        arcs.edge += if by_board { turn.most } else { 0.0 };
     }
 }
 
@@ -618,6 +621,11 @@ impl Trainer {
         self.worn.iter().zip(&self.tracks).filter(|(worn, track)| **worn && !track.lost).map(|(_, track)| track)
     }
 
+    /// Есть ли кому приседать.
+    fn waited_to_squat(&self) -> bool {
+        Place::ALL.iter().any(|&place| self.worn[place as usize] && place.squats() != 0.0)
+    }
+
     fn standing(&mut self, at_us: i64, calm_us: i64, turns: &[Option<Quat>; PLACES], tell: &mut dyn FnMut(Event)) {
         let Some(moves) = self.quickest(at_us, turns).filter(|_| at_us >= calm_us) else { return };
         if moves > CALM {
@@ -630,7 +638,9 @@ impl Trainer {
                 fitting.stand(*turn);
             }
         }
-        if at_us - calm_us >= CALM_US {
+        if at_us - calm_us >= CALM_US && !self.waited_to_squat() {
+            self.fitted(at_us, tell); // доске и рукам хватит и стойки
+        } else if at_us - calm_us >= CALM_US {
             self.stage = Stage::Squatting { done: 0, down: false };
             self.until_us = at_us + SQUAT_US;
             tell(Event::Say("Хорошо. Теперь три раза присядь, руки вперёд."));
@@ -671,7 +681,8 @@ impl Trainer {
             if !self.worn[at] || !self.tracks[at].alive() || self.mounts[at].is_some() {
                 continue;
             }
-            match self.fittings[at].mount(place) {
+            let fit = &self.fittings[at];
+            match if place == Place::Board { fit.board(self.front) } else { fit.mount(place) } {
                 Ok(mount) => self.mounts[place as usize] = Some(mount),
                 Err(why) => {
                     wrong = true;
@@ -717,18 +728,28 @@ impl Trainer {
         now
     }
 
+    /// По каким датчикам виден кант: по самой доске, а нет на ней датчика — по голеням. Потерялся пакет-другой — это не повод
+    /// переходить на других.
+    fn edges(&self) -> &'static [Place] {
+        const SHANKS: [Place; 2] = [Place::LeftShank, Place::RightShank];
+        let works = |place: &Place| self.mounts[*place as usize].is_some() && self.tracks[*place as usize].alive();
+        if self.sport == Sport::Board && works(&Place::Board) {
+            &[Place::Board]
+        } else if SHANKS.iter().any(works) {
+            &SHANKS
+        } else {
+            &[]
+        }
+    }
+
     /// Наклон канта, влево — плюс: на доске — на пятки или на носки, на лыжах — вбок.
     fn swing(&self) -> Option<f32> {
-        let shanks = [self.pose.shank(Side::Left), self.pose.shank(Side::Right)];
-        let count = shanks.iter().flatten().count();
+        let leans = || self.edges().iter().filter_map(|&place| self.pose.lean(place));
+        let count = leans().count();
         if count == 0 {
             return None;
         }
-        let sum: f32 = shanks
-            .iter()
-            .flatten()
-            .map(|lean| if self.sport == Sport::Board { lean.forward } else { lean.right })
-            .sum();
+        let sum: f32 = leans().map(|lean| if self.sport == Sport::Board { lean.forward } else { lean.right }).sum();
         let toes_go_left = self.sport == Sport::Board && self.front == Side::Right;
         Some(sum / count as f32 * if toes_go_left { 1.0 } else { -1.0 })
     }
@@ -777,11 +798,7 @@ impl Trainer {
     }
 
     fn riding(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
-        // по голеням, пока хоть одна жива и примерена; потерялся пакет-другой — это не повод переходить на поворот тела
-        let by_edge = !self.ploughs(at_us)
-            && [Place::LeftShank, Place::RightShank]
-                .iter()
-                .any(|&place| self.mounts[place as usize].is_some() && self.tracks[place as usize].alive());
+        let by_edge = !self.ploughs(at_us) && !self.edges().is_empty();
         self.by_edge = by_edge;
         let slides = self.snow.slides(at_us);
         let sight = match slides {
@@ -873,7 +890,7 @@ impl Trainer {
         self.run.swaps += u16::from(other.is_some());
         self.chain = if linked.is_some() { self.chain + 1 } else { 1 };
         self.run.chain = self.run.chain.max(self.chain);
-        self.run.add(&turn, lean);
+        self.run.add(&turn, lean, self.by_edge && self.edges() == [Place::Board]);
         self.judge(marks[Mark::Lean as usize].filter(|lean| *lean <= 0.0).map(|_| turn.tilt));
         self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
         tell(Event::Turn(turn, marks));
