@@ -1,9 +1,11 @@
-"""Склон в объёме по записи приложения: след, скорость и где трясло; высоты - из открытых карт рельефа.
+"""Склон в объёме по записи приложения: спуски, скорость, крутизна и где трясло; гора - из открытых карт рельефа.
 
     python core/phone/tools/slope_map.py запись.csv.gz [ещё.csv.gz ...] --out склон.png
 
-Запись должна быть с включённой «Картой спуска»: строки ``L``. Высоты - плитки Terrarium (Mapzen, открытые данные AWS): в горах это SRTM с
-шагом 30 м, так что видна гора, а не бугры на трассе; бугры слышны телефону, и тряска показана толщиной следа. Плитки кладёт в кэш.
+Запись должна быть с включённой «Картой спуска»: строки ``L``. Гора - плитки Terrarium (Mapzen, открытые данные AWS): это SRTM с шагом 30 м,
+так что видна гора, а не бугры на трассе. Высота и крутизна под доской - со спутников самого телефона: за секунду они дышат на метр, и
+перегибы склона видно. Бугры слышны телефону, тряска показана толщиной следа. Плитки кладёт в кэш.
+Подъёмники и стоянки в спуски не входят: спуск - это когда высота упала хотя бы на ``DROP_M``.
 Нужны numpy, Pillow и matplotlib.
 """
 import argparse
@@ -26,20 +28,29 @@ from PIL import Image
 TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{zoom}/{x}/{y}.png"
 ZOOM = 14
 #: Земля вокруг следа, м, и шаг сетки, м.
-AROUND, GRID = 180.0, 8.0
+AROUND, GRID = 180.0, 6.0
 #: Точки хуже стольких метров не берём; сглаживаем по стольким секундам.
 CLOSE_M, EASE_S = 25.0, 5
+#: Перепад, с которого это спуск или подъёмник, м, и скорость, с которой едут, м/с.
+DROP_M, MOVING = 40.0, 1.5
+#: Крутизну меряем на отрезке такой длины, м. Короче нельзя: пока стоишь или сползаешь, телефон держит место, а высоту меняет, и на 60 м
+#: выходит стена, которой нет; на 150 м спутники и карта показывают одно и то же место.
+STEEP_M = 150.0
 EARTH_M = 6_371_000.0
+INK, QUIET, NIGHT = "#f2f6fb", "#93a8c0", "#0c1624"
 
 
 class Ride(NamedTuple):
-    """Раз в секунду: время, широта, долгота, скорость, м/с, и тряска, g."""
+    """Раз в секунду: широта, долгота, высота со спутников, м (nan - нет), скорость, м/с, и тряска, g."""
 
-    second: np.ndarray
     lat: np.ndarray
     lon: np.ndarray
+    high: np.ndarray
     speed: np.ndarray
     shake: np.ndarray
+
+    def part(self, begin: int, end: int) -> "Ride":
+        return Ride(*(line[begin:end] for line in self))
 
 
 def read(path: Path) -> Ride:
@@ -48,8 +59,9 @@ def read(path: Path) -> Ride:
     spots, pulls = [], []
     for line in data.decode("utf-8", "replace").splitlines():
         parts = line.split(",")
-        if parts[0] == "L" and len(parts) >= 7 and float(parts[7]) <= CLOSE_M:
-            spots.append([float(parts[1]) / 1e6, float(parts[2]), float(parts[3]), float(parts[5])])
+        if parts[0] == "L" and len(parts) >= 8 and float(parts[7]) <= CLOSE_M:
+            high = float(parts[4]) if parts[4] else math.nan
+            spots.append([float(parts[1]) / 1e6, float(parts[2]), float(parts[3]), high, float(parts[5])])
         elif parts[0] == "S" and len(parts) == 9:
             pulls.append([float(parts[1]) / 1e6, math.hypot(*map(float, parts[6:9])) / 9.80665])
     if len(spots) < 30:
@@ -60,13 +72,34 @@ def read(path: Path) -> Ride:
 
     def eased(column: int) -> np.ndarray:
         line = np.interp(second, spot[:, 0], spot[:, column])
-        padded = np.pad(line, EASE_S // 2, mode="edge")
-        return np.convolve(padded, smooth, mode="valid")
+        return np.convolve(np.pad(line, EASE_S // 2, mode="edge"), smooth, mode="valid")
 
     jerk = np.abs(np.diff(pull[:, 1], prepend=pull[0, 1]))
     bins = np.clip((pull[:, 0] - second[0]).astype(int), 0, len(second) - 1)
     shake = np.bincount(bins, jerk, len(second)) / np.maximum(np.bincount(bins, minlength=len(second)), 1)
-    return Ride(second, eased(1), eased(2), eased(3), shake)
+    return Ride(eased(1), eased(2), eased(3), np.interp(second, spot[:, 0], spot[:, 4]), shake)
+
+
+def descents(high: np.ndarray, speed: np.ndarray) -> List[Tuple[int, int]]:
+    """Спуски: высота упала на ``DROP_M`` и больше и не поднималась на столько же; стоянки по краям срезаны."""
+    turns, best, rising = [], 0, None
+    for at, now in enumerate(high):
+        if rising is None:
+            if abs(now - high[0]) >= DROP_M:
+                rising, best = now > high[0], at
+                turns.append(int(np.argmin(high[: at + 1]) if rising else np.argmax(high[: at + 1])))
+        elif (now > high[best]) == rising:
+            best = at
+        elif abs(now - high[best]) >= DROP_M:
+            turns.append(best)
+            rising, best = not rising, at
+    turns.append(best)
+    found = []
+    for begin, end in zip(turns, turns[1:]):
+        going = np.flatnonzero(speed[begin:end] >= MOVING)
+        if high[begin] > high[end] and len(going):
+            found.append((begin + int(going[0]), begin + int(going[-1]) + 1))
+    return found
 
 
 def tile(x: int, y: int, cache: Path) -> np.ndarray:
@@ -120,65 +153,127 @@ class Ground:
         return heights(lat, self.middle[1] + east / self.scale / math.cos(math.radians(self.middle[0])), self.cache)
 
 
-def view(ground: Ground, rides: List[Ride]) -> Tuple[float, float]:
+class Run:
+    """Один спуск: след в метрах, высота над морем, путь от начала и крутизна."""
+
+    def __init__(self, ride: Ride, ground: Ground) -> None:
+        self.ride = ride
+        self.east, self.north = ground.metres(ride.lat, ride.lon)
+        self.lies = ground.height(self.east, self.north)
+        # Спутники меряют от эллипсоида, карта - от моря: сдвигаем на середину разницы.
+        self.high = self.lies if np.isnan(ride.high).any() else ride.high + np.median(self.lies - ride.high)
+        self.way = np.concatenate([[0], np.cumsum(np.hypot(np.diff(self.east), np.diff(self.north)))])
+
+    def steepest(self) -> Tuple[float, float]:
+        """Самое крутое место: метр пути и градусы на отрезке ``STEEP_M``."""
+        if self.way[-1] <= STEEP_M:
+            return 0.0, 0.0
+        begin = np.arange(0, self.way[-1] - STEEP_M, 5.0)
+        fell = np.interp(begin, self.way, self.high) - np.interp(begin + STEEP_M, self.way, self.high)
+        at = int(np.argmax(fell))
+        return float(begin[at] + STEEP_M / 2), math.degrees(math.atan2(fell[at], STEEP_M))
+
+
+def view(runs: List[Run]) -> Tuple[float, float]:
     """Откуда смотреть: снизу вверх по склону, чуть сбоку."""
     fall = np.zeros(2)
-    for ride in rides:
-        east, north = ground.metres(ride.lat, ride.lon)
-        high = ground.height(east, north)
-        drop = np.maximum(-np.diff(high), 0)
-        fall += [float((np.diff(east) * drop).sum()), float((np.diff(north) * drop).sum())]
+    for run in runs:
+        drop = np.maximum(-np.diff(run.lies), 0)
+        fall += [float((np.diff(run.east) * drop).sum()), float((np.diff(run.north) * drop).sum())]
     return math.degrees(math.atan2(fall[1], fall[0])) + 25, 32
 
 
-def draw(rides: List[Ride], cache: Path, out: Path) -> None:
-    ground = Ground(rides, cache)
-    figure = plt.figure(figsize=(10.8, 13.5), dpi=100, facecolor="#0c1624")
-    scene = figure.add_axes((-0.12, 0.24, 1.24, 0.78), projection="3d", facecolor="#0c1624")
-    azimuth, tilt = view(ground, rides)
+def comma(number: float, digits: int = 0) -> str:
+    return f"{number:.{digits}f}".replace(".", ",")
+
+
+def mountain(figure, ground: Ground, runs: List[Run], lifts: List[Run], fastest: float) -> None:
+    """Гора, следы спусков и тонко - подъёмники."""
+    scene = figure.add_axes((-0.12, 0.25, 1.24, 0.70), projection="3d", facecolor=NIGHT, computed_zorder=False)
+    azimuth, tilt = view(runs)
     light = LightSource(azdeg=(90 - azimuth + 70) % 360, altdeg=32)
-    stretch = 1.4
     shade = light.hillshade(ground.z, vert_exag=2.0, dx=GRID, dy=GRID)
     snow = np.array([0.90, 0.95, 1.0]) * (0.35 + 0.65 * shade[..., None])
-    scene.plot_surface(ground.x, ground.y, ground.z, facecolors=snow, rcount=260, ccount=260, linewidth=0, antialiased=False, shade=False)
+    scene.plot_surface(ground.x, ground.y, ground.z, facecolors=snow, rcount=420, ccount=420, linewidth=0, antialiased=False, shade=False, zorder=1)
+    for lift in lifts:
+        scene.plot(lift.east, lift.north, lift.lies + 12, color="#5b6d83", linewidth=1.4, linestyle=(0, (5, 4)), zorder=5)
     colours = plt.get_cmap("turbo")
-    fastest = max(float(np.percentile(ride.speed, 99)) for ride in rides) or 1.0
-    lower = figure.add_axes((0.09, 0.07, 0.84, 0.17), facecolor="#0c1624")
-    gone, lowest = 0.0, float(ground.z.min())
-    for ride in rides:
-        east, north = ground.metres(ride.lat, ride.lon)
-        high = ground.height(east, north)
-        rough = np.clip(ride.shake / (np.percentile(ride.shake, 95) or 1), 0.15, 1)
-        for at in range(len(east) - 1):
+    for number, run in enumerate(runs, 1):
+        rough = np.clip(run.ride.shake / (np.percentile(run.ride.shake, 95) or 1), 0.15, 1)
+        for at in range(len(run.east) - 1):
             scene.plot(
-                east[at:at + 2], north[at:at + 2], high[at:at + 2] + 4, color=colours(min(ride.speed[at] / fastest, 1)),
+                run.east[at:at + 2], run.north[at:at + 2], run.lies[at:at + 2] + 4, color=colours(min(run.ride.speed[at] / fastest, 1.0)),
                 linewidth=1.5 + 4 * rough[at], solid_capstyle="round", zorder=10,
             )
-        way = gone + np.concatenate([[0], np.cumsum(np.hypot(np.diff(east), np.diff(north)))])
-        gone = way[-1]
-        points = np.column_stack([way, high]).reshape(-1, 1, 2)
-        line = LineCollection(np.concatenate([points[:-1], points[1:]], axis=1), cmap=colours, norm=plt.Normalize(0, fastest), linewidths=4)
-        line.set_array(ride.speed[:-1])
-        lower.add_collection(line)
-        lowest = min(lowest, float(high.min()))
-    scene.set_box_aspect((np.ptp(ground.x), np.ptp(ground.y), np.ptp(ground.z) * stretch), zoom=1.35)
+        mark = min(len(run.east) - 1, int(np.searchsorted(run.way, run.way[-1] * 0.5)))
+        scene.text(
+            run.east[mark], run.north[mark], run.lies[mark] + 45, str(number), color=NIGHT, fontsize=17, weight="bold", zorder=20,
+            ha="center", va="center", bbox={"boxstyle": "circle,pad=0.28", "facecolor": INK, "edgecolor": "none"},
+        )
+    scene.set_box_aspect((np.ptp(ground.x), np.ptp(ground.y), np.ptp(ground.z) * 1.4), zoom=1.35)
     scene.view_init(elev=tilt, azim=azimuth)
     scene.set_axis_off()
-    every = np.concatenate([ground.height(*ground.metres(ride.lat, ride.lon)) for ride in rides])
-    lower.set_xlim(0, max(gone, 1))
-    lower.set_ylim(every.min() - 8, every.max() + 8)
-    lower.tick_params(colors="#93a8c0", labelsize=13)
-    lower.set_xlabel("проехал, м", color="#93a8c0", fontsize=14)
-    lower.set_ylabel("высота, м", color="#93a8c0", fontsize=14)
-    for spine in lower.spines.values():
+
+
+def profile(figure, runs: List[Run], fastest: float) -> None:
+    """Профили спусков друг за другом: высота со спутников, цвет - скорость, точка - самое крутое место."""
+    lower = figure.add_axes((0.09, 0.065, 0.86, 0.19), facecolor=NIGHT)
+    gap = 0.04 * sum(run.way[-1] for run in runs)
+    gone, ticks, names = 0.0, [], []
+    for number, run in enumerate(runs, 1):
+        points = np.column_stack([gone + run.way, run.high]).reshape(-1, 1, 2)
+        line = LineCollection(
+            np.concatenate([points[:-1], points[1:]], axis=1), cmap="turbo", norm=plt.Normalize(0, fastest), linewidths=4, capstyle="round",
+        )
+        line.set_array(run.ride.speed[:-1])
+        lower.add_collection(line)
+        at, steep = run.steepest()
+        high = float(np.interp(at, run.way, run.high))
+        lower.plot(gone + at, high, "o", color=INK, markersize=9, zorder=5)
+        lower.annotate(f"≈{steep:.0f}°", (gone + at, high), (10, 8), textcoords="offset points", color=INK, fontsize=16, weight="bold")
+        ticks.append(gone + run.way[-1] / 2)
+        names.append(
+            f"{number}:  {comma(run.way[-1] / 1000, 1)} км,  {len(run.way) / 60:.0f} мин,  до {run.ride.speed.max() * 3.6:.0f} км/ч"
+        )
+        gone += run.way[-1] + gap
+    every = np.concatenate([run.high for run in runs])
+    lower.set_xlim(-gap / 2, gone - gap / 2)
+    lower.set_ylim(every.min() - 25, every.max() + 45)
+    lower.set_xticks(ticks, names)
+    lower.tick_params(colors=QUIET, labelsize=14, length=0)
+    lower.set_ylabel("высота, м", color=QUIET, fontsize=14)
+    for side, spine in lower.spines.items():
+        spine.set_visible(side == "left")
         spine.set_color("#24384f")
-    figure.text(0.05, 0.965, "Твой склон", color="#f2f6fb", fontsize=30, weight="bold")
-    figure.text(
-        0.05, 0.935, f"перепад {np.ptp(every):.0f} м, быстрее всего {fastest * 3.6:.0f} км/ч; цвет - скорость, толще - там трясло",
-        color="#93a8c0", fontsize=15,
-    )
-    figure.savefig(out, facecolor=figure.get_facecolor())
+
+
+def draw(rides: List[Ride], cache: Path, out: Path) -> None:
+    down, up = [], []
+    for ride in rides:
+        high = heights(ride.lat, ride.lon, cache) if np.isnan(ride.high).any() else ride.high
+        parts = descents(high, ride.speed)
+        down += [ride.part(*edges) for edges in parts]
+        up += [ride.part(begin, end) for (_, begin), (end, _) in zip(parts, parts[1:])]
+    if not down:
+        raise SystemExit(f"спусков с перепадом от {DROP_M:.0f} м в записи нет")
+    ground = Ground(down + up, cache)
+    runs, lifts = [Run(ride, ground) for ride in down], [Run(ride, ground) for ride in up]
+    fastest = max(float(np.percentile(run.ride.speed, 99)) for run in runs) or 1.0
+    figure = plt.figure(figsize=(10.8, 13.5), dpi=200, facecolor=NIGHT)
+    mountain(figure, ground, runs, lifts, fastest)
+    profile(figure, runs, fastest)
+    figure.text(0.05, 0.958, "Твой склон", color=INK, fontsize=32, weight="bold")
+    figure.text(0.05, 0.930, "Цвет — скорость: синий тихо, красный быстро. Толще — там трясло. Точка — круче всего.", color=QUIET, fontsize=14.5)
+    figure.canvas.draw()
+    whole = Image.fromarray(np.asarray(figure.canvas.buffer_rgba())).convert("RGB")
     plt.close(figure)
+    whole.resize((whole.width // 2, whole.height // 2), Image.LANCZOS).save(out)
+    for number, run in enumerate(runs, 1):
+        at, steep = run.steepest()
+        print(
+            f"{number}: перепад {np.ptp(run.high):.0f} м, путь {run.way[-1]:.0f} м, {len(run.way)} с, до {run.ride.speed.max() * 3.6:.0f} км/ч, "
+            f"круче всего {steep:.0f}° на {at:.0f} м"
+        )
 
 
 def main() -> None:

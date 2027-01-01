@@ -161,11 +161,7 @@ fn seconds(arcs: Arcs) -> String {
 
 /// Во сколько раз в этих дугах трясёт сильнее, чем в тех, — если заметно и дуг хватает, чтобы судить.
 fn rougher(these: Arcs, those: Arcs) -> Option<&'static str> {
-    let mean = |arcs: Arcs| arcs.rough / f32::from(arcs.count.max(1));
-    if these.count < 5 || those.count < 5 || mean(those) <= 0.0 {
-        return None;
-    }
-    match mean(these) / mean(those) {
+    match these.rough.over(5)? / those.rough.over(5)?.max(1e-3) {
         2.5.. => Some("намного"),
         1.8.. => Some("вдвое"),
         1.4.. => Some("в полтора раза"),
@@ -173,11 +169,20 @@ fn rougher(these: Arcs, those: Arcs) -> Option<&'static str> {
     }
 }
 
+/// Метры; после сотни — до десятков: точнее не знают ни спутники, ни барометр, да и слушать короче.
+fn tidy(metres: f32) -> u32 {
+    if metres < 100.0 {
+        metres.round() as u32
+    } else {
+        (metres / 10.0).round() as u32 * 10
+    }
+}
+
 /// «Двенадцать поворотов, вниз на 40 метров».
 fn turned(run: &Run) -> String {
     let count = u32::from(run.turns());
     let mut said = format!("{} {}", in_words(count), counted(count, "поворот", "поворота", "поворотов"));
-    if let Some(metres) = run.drop_m.map(|drop| drop.round() as u32).filter(|metres| *metres > 1) {
+    if let Some(metres) = run.drop_m.map(tidy).filter(|metres| *metres > 1) {
         said += &format!(", вниз на {metres} {}", counted(metres, "метр", "метра", "метров"));
     }
     said
@@ -354,8 +359,12 @@ mod tests {
     }
 
     fn mean(value: f32) -> Mean {
+        many(value, 1)
+    }
+
+    fn many(value: f32, times: u16) -> Mean {
         let mut mean = Mean::default();
-        mean.add(Some(value));
+        (0..times).for_each(|_| mean.add(Some(value)));
         mean
     }
 
@@ -370,8 +379,8 @@ mod tests {
     fn a_run_is_told_in_plain_words() {
         assert_eq!(spoken(&run(), Sport::Board), "Четырнадцать поворотов. Колени на пятках — 2 из 7.");
         let brief = Run {
-            left: Arcs { rough: 0.9, ..arcs(2, 4.0) },
-            right: Arcs { rough: 0.1, ..arcs(1, 1.0) },
+            left: Arcs { rough: mean(0.9), ..arcs(2, 4.0) },
+            right: Arcs { rough: mean(0.1), ..arcs(1, 1.0) },
             ..Run::default()
         };
         assert_eq!(spoken(&brief, Sport::Ski), "Три поворота.");
@@ -386,6 +395,7 @@ mod tests {
             "Второй спуск: четырнадцать поворотов за 7 минут. На пятках дуга 2,1 секунды, на носках — 1,4 секунды. \
              Над чем работать: колени на пятках — вышло 2 из 7."
         );
+        assert_eq!([tidy(-3.0), tidy(61.2), tidy(99.6), tidy(588.0)], [0, 61, 100, 590]);
         let brief = Run { from_us: 0, to_us: 20_000_000, drop_m: Some(61.2), ..Run::default() };
         let told = [1, 20, 21].map(|number| descended(number, &brief, Sport::Board, Side::Left));
         assert_eq!(
@@ -410,7 +420,7 @@ mod tests {
     #[test]
     fn a_rough_side_is_named() {
         let told = [1.8, 2.2, 2.8, 4.0].map(|rough| {
-            let rows = [rough, 1.4].map(|rough| Arcs { rough, ..arcs(7, 10.5) });
+            let rows = [rough, 1.4].map(|rough| Arcs { rough: many(rough, 7), ..arcs(7, 10.5) });
             details(&Run { left: rows[0], right: rows[1], ..Run::default() }, Sport::Board, Side::Left)
         });
         let plain = " На пятках дуга 1,5 секунды, на носках — 1,5 секунды.";

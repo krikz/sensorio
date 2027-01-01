@@ -26,6 +26,8 @@ const TRUST_S: f32 = 3.0;
 const STEP_US: i64 = 10_000;
 /// Молчал дольше — ориентация потеряна, начинаем заново.
 const SILENT_US: i64 = 300_000;
+/// Высота со спутников хуже стольких метров — не высота: первые секунды она ошибается и на семьдесят.
+const CLOSE_M: f32 = 20.0;
 
 /// Собственный датчик телефона. Просим сто отсчётов в секунду, а система отдаёт, как ей удобно: то 119, а включили камеру —
 /// сразу четыреста. Фильтру нужен ровный шаг, поэтому время режем сами, и в каждом шаге — среднее того, что на него пришлось.
@@ -107,6 +109,13 @@ impl Phone {
     /// Давление воздуха по барометру телефона, гПа.
     pub fn pressed(&mut self, at_us: i64, hpa: f32) {
         self.trainer.rose(at_us, 44_330.0 * (1.0 - (hpa / 1013.25).powf(0.1903)));
+    }
+
+    /// Место со спутников: высота и насколько ей верить, м, и скорость, м/с; чего телефон не знает — NaN.
+    pub fn placed(&mut self, at_us: i64, metres: f32, close_m: f32, speed: f32) {
+        if (close_m.is_nan() || close_m <= CLOSE_M) && metres.is_finite() && speed.is_finite() {
+            self.trainer.placed(at_us, metres, speed);
+        }
     }
 
     /// Дойти до нынешнего времени: события, по строке JSON на каждое.
@@ -383,6 +392,48 @@ mod tests {
         let descents = only(&told, "descent");
         assert_eq!(descents.len(), 1, "{descents:?}");
         assert!((70.0..80.0).contains(&descents[0].0), "{descents:?}");
+    }
+
+    /// Мягкий снег трясёт вчетверо слабее укатанного и медленно. Едет ли человек, слышно не сразу, а со спутников видно с первых дуг; учить там не по
+    /// чему, и тренер молчит. Повезли в гору — спуск кончился, четырёх минут ждать незачем. А машина под гору гудит часто: это не спуск.
+    #[test]
+    fn soft_snow_is_a_ride_and_a_car_is_not() {
+        let ride = |shakes_a_second: f32, sky: bool| {
+            let mut phone = Phone::new(Sport::Board, Side::Left);
+            phone.go(0);
+            let mut told = Vec::new();
+            for step in 0..100 * 120 {
+                let second = step as f32 / 100.0;
+                let at_us = 5_000_000 + i64::from(step) * 10_000;
+                let rides = (6.0..50.0).contains(&second);
+                let gyro = if rides { swerve(second - 6.0, 50.0) } else { [0.0; 3] };
+                let phase = second * shakes_a_second * std::f32::consts::PI + 2.0 * (second * 0.7).sin();
+                let noise = 0.01 * (rough(step) / G - 1.0); // датчик шумит и в тишине
+                let shakes = noise + if rides { 0.065 * phase.sin() } else { 0.0 };
+                phone.moved(Place::Chest, at_us, gyro, [0.0, G * (1.0 + shakes), 0.0]);
+                if sky && step % 100 == 0 {
+                    let metres = 2200.0 - 1.5 * (second - 6.0).clamp(0.0, 44.0) + 1.5 * (second - 70.0).max(0.0);
+                    let speed = if rides { 6.0 } else { 4.6 * f32::from(u8::from(second > 70.0)) };
+                    phone.placed(at_us, metres, 9.0, speed);
+                }
+                if step % 20 == 0 {
+                    told.extend(phone.run(at_us).iter().map(|line| (second, serde_json::from_str(line).unwrap())));
+                }
+            }
+            told
+        };
+        let (snow, car) = (13.0, 26.0);
+        let told = ride(snow, true);
+        let (runs, descents) = (only(&told, "run"), only(&told, "descent"));
+        println!("{runs:?}\n{descents:?}");
+        assert!(only(&told, "say").is_empty(), "{told:?}");
+        assert_eq!((runs.len(), descents.len()), (1, 1));
+        assert!(runs[0].1["say"].as_str().unwrap().starts_with("Двадцать два поворота, вниз на 6"), "{runs:?}");
+        assert!((80.0..100.0).contains(&descents[0].0), "{descents:?}");
+        let blind = ride(snow, false);
+        let turns = only(&blind, "run").iter().map(|(_, run)| run["turns"].as_u64().unwrap()).sum::<u64>();
+        assert!((8..22).contains(&turns), "{blind:?}");
+        assert!(only(&ride(car, true), "run").is_empty());
     }
 
     /// Телефон в нагрудном кармане: сперва человека тянет в гору бугель, и он виляет по той же лыжне, потом едет вниз.

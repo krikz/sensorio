@@ -2,8 +2,9 @@
 
 use crate::math::Smooth;
 
-/// Высоты помним раз в секунду, столько секунд.
+/// Высоты помним раз в секунду, столько секунд. Спутники и сами говорят раз в секунду, но на волос чаще или реже.
 const KEPT: usize = 10;
+const EVERY_US: i64 = 900_000;
 /// На самой пологой трассе и тихом ходу человек за это время теряет хотя бы столько, м; в помещении барометр гуляет меньше.
 const LEAST_M: f32 = 0.8;
 /// Сглаживаем на столько секунд: от двери и от ветра давление дёргается.
@@ -28,7 +29,7 @@ impl Height {
         self.alive |= *self.first.get_or_insert(metres) != metres;
         self.now = self.smooth.next(metres, dt, EASE_S);
         self.heard_us = at_us;
-        if self.count == 0 || at_us - self.kept_us >= 1_000_000 {
+        if self.count == 0 || at_us - self.kept_us >= EVERY_US {
             self.kept[self.count % KEPT] = self.now;
             (self.count, self.kept_us) = (self.count + 1, at_us);
         }
@@ -44,9 +45,14 @@ impl Height {
         self.alive.then(|| self.kept[if self.count < KEPT { 0 } else { self.count % KEPT }])
     }
 
+    /// На сколько спустился за эти десять секунд, м.
+    pub fn fell(&self) -> Option<f32> {
+        Some(self.before()? - self.now()?)
+    }
+
     /// Едет вниз. Барометра нет — не знаем, `None`.
     pub fn sinks(&self) -> Option<bool> {
-        Some(self.before()? - self.now()? > LEAST_M)
+        Some(self.fell()? > LEAST_M)
     }
 }
 
