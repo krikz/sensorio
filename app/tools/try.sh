@@ -48,6 +48,10 @@ adb shell am force-stop $name
 adb shell am start -W -n $name/.MainActivity
 sleep 3
 adb emu sensor set pressure 800 # две тысячи метров; поставить раньше, чем начнёт слушать, — иначе это прыжок
+adb shell pm grant $name android.permission.ACCESS_COARSE_LOCATION
+adb shell pm grant $name android.permission.ACCESS_FINE_LOCATION
+adb emu geo fix 40 43 2000
+press "писать путь"
 press Поехали
 sleep 5
 shot 7-going
@@ -59,12 +63,15 @@ adb shell input keyevent KEYCODE_SLEEP
 snow >/dev/null &
 snowing=$!
 sleep 8
+spot=0
 for hpa in "800.4 800.8" "801.2 801.6" "802.0 802.4" "802.8 803.2"; do
   adb emu sensor set gyroscope 0:0.9:0
   adb emu sensor set pressure "${hpa% *}"
+  adb emu geo fix 40 43.000$((spot += 2)) 1990 # на север, метров по десять за поворот
   sleep 2
   adb emu sensor set gyroscope 0:-0.9:0
   adb emu sensor set pressure "${hpa#* }"
+  adb emu geo fix 40 43.000$((spot + 1)) 1980
   sleep 2
 done
 adb emu sensor set gyroscope 0:0:0
@@ -81,6 +88,7 @@ if grep -E "FATAL EXCEPTION" screens/log-going.txt; then exit 1; fi
 words pocket
 grep -o 'text="[^"]*поворот[^"]*"' screens/pocket.xml
 grep -q "Восемь поворотов, вниз на [0-9]* метр" screens/pocket.xml
+grep -qE "Путь [1-9][0-9]+ м, быстрее всего" screens/pocket.xml # спутники слышны и с погашенным экраном
 # приседания: телефон в кармане штанов, бедро за секунду ложится и за секунду встаёт — четыре раза
 press Стоп 900
 sleep 2
@@ -119,8 +127,10 @@ shot 11-renewal
 press "Обновить до [0-9.]*"
 for _ in $(seq 30); do
   sleep 2
-  adb shell dumpsys activity activities | grep -E "ResumedActivity.*packageinstaller" && break
+  words install
+  grep -q "packageinstaller" screens/install.xml && grep -qi "update" screens/install.xml && break
 done
 shot 12-install
-adb shell dumpsys activity activities | grep -qE "ResumedActivity.*packageinstaller"
+grep -o 'text="[^"]*"' screens/install.xml | sort -u
+grep -qi 'text="[^"]*update this app' screens/install.xml
 echo "примерка, пример, итог, карман, приседания и обновление — живы"

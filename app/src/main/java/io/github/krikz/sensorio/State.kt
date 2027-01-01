@@ -61,6 +61,9 @@ data class State(
     val sport: Sport = Sport.Board,
     val leftFront: Boolean = true,
     val pocket: Pocket = Pocket.Chest,
+    /** Писать путь: для карты спуска. */
+    val mapped: Boolean = false,
+    val trip: Trip? = null,
     val stage: Stage = Stage.Idle,
     val example: Boolean = false,
     val worn: List<Worn> = emptyList(),

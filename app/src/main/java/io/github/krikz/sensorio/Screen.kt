@@ -49,6 +49,7 @@ class Hands(
     val sport: (Sport) -> Unit,
     val front: (Boolean) -> Unit,
     val pocket: (Pocket) -> Unit,
+    val mapped: (Boolean) -> Unit,
     val wear: (String, Place?) -> Unit,
     val update: (String) -> Unit,
     val check: (String) -> Unit,
@@ -124,6 +125,8 @@ private fun Ready(now: State, hands: Hands) {
         Named("Телефон") { Choice(listOf(Pocket.Hip, Pocket.Hands), pocket, { it.title }, hands.pocket) }
     } else {
         Named("Телефон") { Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket) }
+        Named("Карта спуска") { Choice(listOf(false, true), now.mapped, { if (it) "писать путь" else "не надо" }, hands.mapped) }
+        now.trip?.let { Words(told(it), Mist, 16.sp) }
     }
     Sensors(now, hands)
 }
@@ -252,6 +255,7 @@ private fun Going(now: State) {
         Words(now.said.ifEmpty { quiet }, if (now.said.isEmpty()) Mist else Ink, 24.sp, weight = FontWeight.Bold, align = TextAlign.Center)
     }
     if (now.absent.isNotEmpty()) Words("Жду: " + now.absent.joinToString { it.title }, Mist, 17.sp)
+    if (now.mapped && !now.example && now.sport != Sport.Squat) Words(now.trip?.let(::told) ?: "Ищу спутники…", Mist, 17.sp)
     when {
         now.stage == Stage.Fitting -> Unit
         now.sport == Sport.Squat -> Words("${now.reps}", Snow, 120.sp, Modifier.fillMaxWidth(), FontWeight.Bold, TextAlign.Center)
@@ -259,6 +263,12 @@ private fun Going(now: State) {
         now.report == null -> Words("Поворотов пока нет. Убери телефон в карман и поезжай.", Mist, 16.sp)
     }
     now.report?.let { Summary(it) }
+}
+
+/** «Путь 1,2 км, быстрее всего — 34 км/ч». */
+private fun told(trip: Trip): String {
+    val way = if (trip.metres < 1000) "${trip.metres.toInt()} м" else String.format(Locale.ROOT, "%.1f км", trip.metres / 1000).replace('.', ',')
+    return "Путь $way, быстрее всего — ${(trip.fastest * 3.6f).toInt()} км/ч"
 }
 
 /** Повороты, последний сверху: сколько длился каждый. Ровный ритм — полоски одной длины. */

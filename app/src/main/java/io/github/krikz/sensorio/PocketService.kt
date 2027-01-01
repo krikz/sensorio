@@ -42,11 +42,19 @@ class PocketService : Service() {
     }
 
     private fun kind(): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return 0
-        val radio = checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        val more = if (radio) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        return ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or more
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        // без этого вида спутников с погашенным экраном не видно
+        val way = if (trainer().state.value.mapped && given(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        } else {
+            0
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return way
+        val radio = if (given(Manifest.permission.BLUETOOTH_CONNECT)) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
+        return ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH or radio or way
     }
+
+    private fun given(right: String) = checkSelfPermission(right) == PackageManager.PERMISSION_GRANTED
 
     private fun notice(): Notification {
         val channel = NotificationChannel(CHANNEL, getString(R.string.channel), NotificationManager.IMPORTANCE_LOW)
