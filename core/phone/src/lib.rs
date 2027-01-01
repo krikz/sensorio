@@ -514,6 +514,35 @@ mod tests {
         assert!(only(&ride(car, true), "run").is_empty());
     }
 
+    /// От подъёмника до склона толкаются ногой, и по мягкому снегу это звучит почти как езда, только тело качается как попало. Спутники слышны —
+    /// видно, что он еле движется: не спуск. Не слышны — верим снегу.
+    #[test]
+    fn pushing_along_on_soft_snow_is_not_a_descent() {
+        let runs = |sky: bool| {
+            let mut phone = Phone::new(Sport::Board, Side::Left);
+            phone.go(0);
+            let mut told = Vec::new();
+            for step in 0..100 * 90 {
+                let second = step as f32 / 100.0;
+                let at_us = 5_000_000 + i64::from(step) * 10_000;
+                let pushes = (6.0..66.0).contains(&second);
+                let [_, yaw, _] = if pushes { swerve(second - 6.0, 50.0) } else { [0.0; 3] };
+                let phase = second * 13.0 * std::f32::consts::PI + 2.0 * (second * 0.7).sin();
+                let shakes = 0.01 * (rough(step) / G - 1.0) + if pushes { 0.065 * phase.sin() } else { 0.0 };
+                let sways = if pushes { 2.4 * (second * 5.0).cos() } else { 0.0 };
+                phone.moved(Place::Chest, at_us, [0.0, yaw, sways], [0.0, G * (1.0 + shakes), 0.0]);
+                if sky && step % 100 == 0 {
+                    phone.placed(at_us, 2200.0 - 0.05 * second, 5.0, if pushes { 1.5 } else { 0.0 });
+                }
+                if step % 20 == 0 {
+                    told.extend(phone.run(at_us).iter().map(|line| (second, serde_json::from_str(line).unwrap())));
+                }
+            }
+            only(&told, "run").len()
+        };
+        assert_eq!((runs(true), runs(false)), (0, 1));
+    }
+
     /// Телефон в нагрудном кармане: сперва человека тянет в гору бугель, и он виляет по той же лыжне, потом едет вниз.
     #[test]
     fn swerving_behind_a_drag_lift_is_not_a_run() {

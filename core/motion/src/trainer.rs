@@ -1018,8 +1018,13 @@ impl Trainer {
             self.run.from_m = from_m;
         }
         self.run.swaps += u16::from(other.is_some());
-        let seen = self.sky.slides(at_us) == Some(Slides::Yes) && !self.snow.hums(at_us);
-        self.run.seen += u16::from(seen || self.snow.soft());
+        // толкаться ногой от подъёмника тоже мягко: слышны спутники — верим им
+        let rides = if self.sky.heard(at_us) {
+            self.sky.slides(at_us) == Some(Slides::Yes) && !self.snow.hums(at_us)
+        } else {
+            self.snow.soft()
+        };
+        self.run.seen += u16::from(rides);
         self.chain = if linked.is_some() { self.chain + 1 } else { 1 };
         self.run.chain = self.run.chain.max(self.chain);
         let edge = (self.by_edge && self.edges() == [Place::Board]).then_some(turn.most);

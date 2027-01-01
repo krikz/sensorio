@@ -59,6 +59,11 @@ impl Sky {
         }
     }
 
+    /// Слышно ли их сейчас: тогда им и верим.
+    pub fn heard(&self, at_us: i64) -> bool {
+        at_us - self.heard_us < HELD_US
+    }
+
     /// Высота, пока спутники слышны.
     pub fn height(&self) -> &Height {
         &self.height
