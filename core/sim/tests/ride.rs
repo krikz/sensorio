@@ -170,7 +170,7 @@ fn one_sensor_on_the_board_knows_the_edge() {
         let edge = story.error(|pose| Some(pose.lean(Place::Board)?.forward), |real| real.board);
         let run = story.trainer.summary();
         let [heel, toe] = [front, front.other()].map(|side| if side == Side::Left { run.left } else { run.right });
-        let most = [heel, toe].map(|arcs| arcs.edge / f32::from(arcs.count));
+        let most = [heel, toe].map(|arcs| arcs.edge.get().unwrap());
         println!("{front:?}: кант {edge:.1?}, в глубине дуг {most:.0?}, дуг {} и {}", heel.count, toe.count);
         assert!(edge.0 < 5.0 && run.turns() == 20, "{edge:?}, {run:?}");
         assert!((38.0..52.0).contains(&most[0]) && (48.0..64.0).contains(&most[1]), "{most:?}");
@@ -216,8 +216,10 @@ fn the_board_and_the_shins_together_show_angulation() {
     let story = Setup { places: &places, seed: 33, ..Setup::default() }.ride(40.0, carving(|_| 60.0));
     let real = |now: &Angles| now.board - (now.shank[0] + now.shank[1]) / 2.0;
     let error = story.error(|pose| pose.angulation(), real);
-    println!("ангуляция {error:.1?}");
-    assert!(error.0 < 6.0, "{error:?}");
+    let run = story.trainer.summary();
+    let told = [run.left, run.right].map(|arcs| arcs.angle.get().unwrap()); // на самом деле — 5 и 6
+    println!("ангуляция {error:.1?}, в глубине дуг {told:.1?}");
+    assert!(error.0 < 6.0 && (told[0] - 5.0).abs() < 3.0 && (told[1] - 6.0).abs() < 3.0, "{error:?}, {told:?}");
 }
 
 #[test]

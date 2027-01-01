@@ -161,23 +161,41 @@ pub struct Arcs {
     pub seconds: f32,
     /// Насколько трясло, g: сумма по поворотам.
     pub rough: f32,
-    /// Насколько в среднем заваливался, °, — и по скольким дугам: в первых ещё не ясно. Не видно — пусто.
-    pub lean: Option<f32>,
-    pub leaned: u16,
-    /// Как круто стояла на канте сама доска, °, — если на ней есть датчик: сумма по поворотам.
-    pub edge: f32,
+    /// Насколько заваливался, °; с датчиком на доске — как круто она стояла на канте, а с ним и голенями — насколько круче них.
+    pub lean: Mean,
+    pub edge: Mean,
+    pub angle: Mean,
 }
 
 impl Arcs {
     fn join(&mut self, next: Arcs) {
-        let (mine, theirs) = (f32::from(self.leaned), f32::from(next.leaned));
-        self.lean = match (self.lean, next.lean) {
-            (Some(one), Some(other)) => Some((one * mine + other * theirs) / (mine + theirs)),
-            (one, other) => one.or(other),
-        };
-        self.leaned += next.leaned;
-        (self.count, self.seconds) = (self.count + next.count, self.seconds + next.seconds);
-        (self.rough, self.edge) = (self.rough + next.rough, self.edge + next.edge);
+        (self.count, self.seconds, self.rough) =
+            (self.count + next.count, self.seconds + next.seconds, self.rough + next.rough);
+        for (mine, theirs) in
+            [&mut self.lean, &mut self.edge, &mut self.angle].into_iter().zip([next.lean, next.edge, next.angle])
+        {
+            (mine.sum, mine.count) = (mine.sum + theirs.sum, mine.count + theirs.count);
+        }
+    }
+}
+
+/// Среднее по тем поворотам, в которых это число видно.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mean {
+    sum: f32,
+    count: u16,
+}
+
+impl Mean {
+    pub fn add(&mut self, value: Option<f32>) {
+        if let Some(value) = value {
+            (self.sum, self.count) = (self.sum + value, self.count + 1);
+        }
+    }
+
+    /// Нигде не видно — пусто.
+    pub fn get(self) -> Option<f32> {
+        (self.count > 0).then(|| self.sum / f32::from(self.count))
     }
 }
 
@@ -209,7 +227,7 @@ impl Run {
         self.chain >= CHAIN || self.turns() >= RUN_TURNS && 4 * self.swaps >= 3 * (self.turns() - 1)
     }
 
-    fn add(&mut self, turn: &Turn, lean: Option<f32>, by_board: bool) {
+    fn add(&mut self, turn: &Turn, [lean, edge, angle]: [Option<f32>; 3]) {
         if self.turns() == 0 {
             self.from_us = turn.from_us;
         }
@@ -218,11 +236,9 @@ impl Run {
         arcs.count += 1;
         arcs.seconds += turn.seconds();
         arcs.rough += turn.rough.unwrap_or_default();
-        if let Some(lean) = lean {
-            arcs.leaned += 1;
-            arcs.lean = Some(arcs.lean.map_or(lean, |mean| mean + (lean - mean) / f32::from(arcs.leaned)));
-        }
-        arcs.edge += if by_board { turn.most } else { 0.0 };
+        arcs.lean.add(lean);
+        arcs.edge.add(edge);
+        arcs.angle.add(angle);
     }
 }
 
@@ -912,7 +928,10 @@ impl Trainer {
         self.run.swaps += u16::from(other.is_some());
         self.chain = if linked.is_some() { self.chain + 1 } else { 1 };
         self.run.chain = self.run.chain.max(self.chain);
-        self.run.add(&turn, lean, self.by_edge && self.edges() == [Place::Board]);
+        let edge = (self.by_edge && self.edges() == [Place::Board]).then_some(turn.most);
+        let angle = &mut marks[Mark::Angle as usize];
+        *angle = angle.map(|angle| if turn.side == self.front { -angle } else { angle }); // к носкам — плюс, а нужно — в поворот
+        self.run.add(&turn, [lean, edge, *angle]);
         self.judge(marks[Mark::Lean as usize].filter(|lean| *lean <= 0.0).map(|_| turn.tilt));
         self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
         tell(Event::Turn(turn, marks));

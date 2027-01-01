@@ -54,9 +54,11 @@ pub enum Mark {
     Lean,
     /// То же против прошлой дуги, в другую сторону, %: 100 — поровну.
     LeanShare,
+    /// Ангуляция: насколько доска стоит на канте круче, чем наклонены голени, °. Нужен датчик на доске.
+    Angle,
 }
 
-pub const MARKS: usize = 12;
+pub const MARKS: usize = 13;
 
 /// Числа одного момента.
 pub type Marks = [Option<f32>; MARKS];
@@ -74,6 +76,7 @@ const ALL: [Mark; MARKS] = [
     Mark::Rough,
     Mark::Lean,
     Mark::LeanShare,
+    Mark::Angle,
 ];
 
 /// Все числа позы. `front` — какая нога впереди на доске.
@@ -93,6 +96,7 @@ pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
             (one, other) => one.or(other),
         },
         Mark::Thigh => both(&|side| Some(-pose.thigh(side)?.forward)),
+        Mark::Angle => pose.angulation(),
         Mark::Arc | Mark::Rough | Mark::Lean | Mark::LeanShare => None, // это числа поворота, а не позы
     })
 }

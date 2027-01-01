@@ -2,7 +2,7 @@
 
 use sensorio_motion::body::{Misfit, Place, Side};
 use sensorio_motion::coach::{Mark, Marks, Sport};
-use sensorio_motion::trainer::{Arcs, Event, Run};
+use sensorio_motion::trainer::{Arcs, Event, Mean, Run};
 
 /// Как зовут повороты: на доске — по канту, на лыжах — по стороне.
 fn side_name(side: Side, sport: Sport, front: Side) -> &'static str {
@@ -44,6 +44,7 @@ fn marks_json(marks: &Marks) -> String {
         ("arc", Mark::Arc),
         ("rough", Mark::Rough),
         ("lean", Mark::Lean),
+        ("angle", Mark::Angle),
     ];
     let rows = named.map(|(name, mark)| format!("\"{name}\":{}", number(marks[mark as usize])));
     format!("{{{}}}", rows.join(","))
@@ -248,10 +249,9 @@ fn details(run: &Run, sport: Sport, front: Side) -> String {
             name(first.other()).1,
             seconds(arcs(first.other()))
         );
-        let edge = |side| (arcs(side).edge / f32::from(arcs(side).count)).round();
-        if edge(first) > 0.0 && edge(first.other()) > 0.0 {
-            let (one, other) = (edge(first), edge(first.other()));
-            said += &format!(" Кант {} {one}°, {} {other}°.", name(first).1, name(first.other()).1);
+        let edges = arcs(first).edge.get().zip(arcs(first.other()).edge.get());
+        if let Some((one, other)) = edges {
+            said += &format!(" Кант {} {one:.0}°, {} {other:.0}°.", name(first).1, name(first.other()).1);
         }
         let rough = [first, first.other()]
             .into_iter()
@@ -259,7 +259,7 @@ fn details(run: &Run, sport: Sport, front: Side) -> String {
         // длинного итога на ветру не дослушать: либо тряска, либо завал — на экране всё
         if let Some((side, times)) = rough {
             said += &format!(" {side} трясёт {times} сильнее.");
-        } else if let Some((one, other)) = arcs(first).lean.zip(arcs(first.other()).lean) {
+        } else if let Some((one, other)) = arcs(first).lean.get().zip(arcs(first.other()).lean.get()) {
             let other = other.round() as u32;
             said += &format!(" Завал {one:.0} и {other} {}.", counted(other, "градус", "градуса", "градусов"));
         }
@@ -304,18 +304,23 @@ fn shown(run: &Run, sport: Sport, front: Side) -> String {
     rows.map(|row| format!("\"{row}\"")).collect::<Vec<_>>().join(",")
 }
 
-/// Насколько заваливался в каждую сторону — строками на экран.
+type Of = fn(&Arcs) -> Mean;
+
+/// Градусы каждой стороны — строками на экран: завал, а с датчиком на доске — кант и ангуляция.
 fn leans(run: &Run, sport: Sport, front: Side) -> impl Iterator<Item = String> {
     let first = if sport == Sport::Board { front } else { Side::Left };
-    let (left, right) = (run.left.lean, run.right.lean);
-    [first, first.other()].into_iter().filter_map(move |side| {
-        let lean = if side == Side::Left { left } else { right }?;
-        let side = match side_name(side, sport, front) {
+    let sides = [first, first.other()].map(|side| {
+        let words = match side_name(side, sport, front) {
             "пятки" => "на пятках",
             "носки" => "на носках",
             side => side,
         };
-        Some(format!("завал {side}: {lean:.0}°"))
+        (words, if side == Side::Left { run.left } else { run.right })
+    });
+    let kinds: [(&str, Of); 3] =
+        [("завал", |arcs| arcs.lean), ("кант", |arcs| arcs.edge), ("ангуляция", |arcs| arcs.angle)];
+    kinds.into_iter().flat_map(move |(kind, of)| {
+        sides.into_iter().filter_map(move |(side, arcs)| Some(format!("{kind} {side}: {:.0}°", of(&arcs).get()?)))
     })
 }
 
@@ -336,6 +341,12 @@ mod tests {
 
     fn arcs(count: u16, seconds: f32) -> Arcs {
         Arcs { count, seconds, ..Arcs::default() }
+    }
+
+    fn mean(value: f32) -> Mean {
+        let mut mean = Mean::default();
+        mean.add(Some(value));
+        mean
     }
 
     fn run() -> Run {
@@ -390,9 +401,14 @@ mod tests {
 
     #[test]
     fn a_sensor_on_the_board_tells_the_edge() {
-        let on = |edge| Arcs { edge, ..arcs(7, 10.5) };
-        let told = spoken(&Run { left: on(287.0), right: on(322.0), ..Run::default() }, Sport::Board, Side::Left);
+        let on = |edge, angle| Arcs { edge: mean(edge), angle: mean(angle), ..arcs(7, 10.5) };
+        let run = Run { left: on(41.0, 3.8), right: on(46.0, 11.0), ..Run::default() };
+        let told = spoken(&run, Sport::Board, Side::Left);
         assert!(told.ends_with(" на носках — 1,5 секунды. Кант на пятках 41°, на носках 46°."), "{told}");
+        assert_eq!(
+            leans(&run, Sport::Board, Side::Left).collect::<Vec<_>>(),
+            ["кант на пятках: 41°", "кант на носках: 46°", "ангуляция на пятках: 4°", "ангуляция на носках: 11°"]
+        );
     }
 
     #[test]
@@ -411,7 +427,7 @@ mod tests {
     #[test]
     fn the_lean_is_told_heels_first() {
         let mut run = run();
-        (run.left.lean, run.right.lean) = (Some(31.6), Some(27.2));
+        (run.left.lean, run.right.lean) = (mean(31.6), mean(27.2));
         let told = |sport, front| leans(&run, sport, front).collect::<Vec<_>>();
         assert_eq!(told(Sport::Board, Side::Left), ["завал на пятках: 32°", "завал на носках: 27°"]);
         assert_eq!(told(Sport::Board, Side::Right), ["завал на пятках: 27°", "завал на носках: 32°"]);
