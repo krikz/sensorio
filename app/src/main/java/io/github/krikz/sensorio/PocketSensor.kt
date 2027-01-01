@@ -24,6 +24,10 @@ class PocketSensor(
     private var pulled = false
     private var shiftNs: Long? = null
 
+    /** Когда гироскоп отозвался последний раз, мс от включения телефона; его не слушают — пусто. */
+    var heardMs: Long? = null
+        private set
+
     /** Начать; в телефоне нет гироскопа — `false`. */
     fun listen(): Boolean {
         if (gyro == null || accel == null) return false
@@ -31,10 +35,14 @@ class PocketSensor(
         shiftNs = null
         barometer?.let { manager.registerListener(this, it, BREATH_US, work) }
         manager.registerListener(this, accel, STEP_US, work)
+        heardMs = SystemClock.elapsedRealtime()
         return manager.registerListener(this, gyro, STEP_US, work)
     }
 
-    fun rest() = manager.unregisterListener(this)
+    fun rest() {
+        manager.unregisterListener(this)
+        heardMs = null
+    }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
@@ -46,6 +54,7 @@ class PocketSensor(
             pressed(SystemClock.elapsedRealtimeNanos() / 1000, event.values[0]) // секунда туда-сюда высоте не важна
             return
         }
+        heardMs = SystemClock.elapsedRealtime()
         if (!pulled) return
         // время отсчёта обычно от включения телефона, но на иных — от последнего сна
         val shift = shiftNs ?: (SystemClock.elapsedRealtimeNanos() - event.timestamp).let { gap ->
