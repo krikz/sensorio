@@ -62,6 +62,18 @@ pub struct Kind {
     pub eight: Option<f32>,
 }
 
+/// Вырез обычной доски, м: положенная на кант, она сама едет по такой дуге, а завалена — ещё туже.
+const SIDECUT_M: f32 = 8.0;
+
+impl Kind {
+    /// На сколько градусов тело за дугу повернулось дальше, чем доска на канте повезла бы сама: столько он её докрутил. `lean` — завал, °.
+    pub fn twisted(&self, lean: f32) -> Option<f32> {
+        let (body, path, radius) = (self.body?, self.path?, self.radius?);
+        let alone_m = SIDECUT_M * libm::cosf(radians(lean));
+        Some(body - path * (radius / alone_m).min(1.0))
+    }
+}
+
 /// Двадцатая доля секунды: какая по счёту, толчок вдоль земли, м/с, поворот тела, °, наклон бедра в ту сторону и к носу, °, — суммы и сколько
 /// в них отсчётов.
 #[derive(Clone, Copy, Debug)]
@@ -344,6 +356,21 @@ mod tests {
             assert!(near(kind.body, body, 2.0) && near(kind.path, 40.0, 3.0), "{extra}: {kind:?}");
             assert!(near(kind.radius, SPEED * LASTS / radians(40.0), 1.5), "{extra}: {kind:?}");
         }
+    }
+
+    /// Повернул доску туже, чем она на канте умеет, — значит, крутил, хотя путь и тело сошлись.
+    #[test]
+    fn a_pivot_is_not_a_carve() {
+        let kind = |body: f32, path: f32, radius: f32| Kind {
+            body: Some(body),
+            path: Some(path),
+            radius: Some(radius),
+            ..Kind::default()
+        };
+        assert!(near(kind(40.0, 42.0, 20.0).twisted(25.0), -2.0, 0.1)); // ведёт широкой дугой
+        assert!(near(kind(60.0, 60.0, 4.0).twisted(10.0), 30.0, 1.0)); // топчется на месте
+        assert!(near(kind(90.0, 95.0, 5.0).twisted(52.0), -5.0, 1.0)); // лёг глубоко: ему и туже можно
+        assert_eq!(Kind { path: None, ..kind(40.0, 0.0, 9.0) }.twisted(0.0), None);
     }
 
     #[test]

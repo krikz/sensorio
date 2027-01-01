@@ -29,6 +29,9 @@ internal object Core {
      */
     @JvmStatic external fun placed(core: Long, atUs: Long, metres: Float, closeM: Float, speed: Float)
 
+    /** Что оттачивать — по порядку [Drill]: тренер просит только об этом, и у каждой дуги видно, вышло ли, `good`. */
+    @JvmStatic external fun drill(core: Long, number: Int)
+
     /** Примерить датчики; надетые — битами по порядку [Place]. Ядро дождётся всех и скажет, что делать. */
     @JvmStatic external fun fit(core: Long, worn: Int)
 

@@ -19,7 +19,8 @@ import kotlin.math.roundToInt
  * `S` — отсчёт телефона (место, гироскоп, акселерометр), `B` — давление воздуха, гПа, `P` — пакет датчика (место, байты),
  * `L` — где человек, если он включил карту спуска (широта, долгота, высота, м, скорость, м/с, курс, °, точность и точность высоты, м),
  * `C` — началась примерка, `fit`, или дорога, `go`, и кто при этом надет, `E` — что ядро на это ответило, `N` — приложение неслышно
- * прозвучало и почему, [Hush], `V` — заряд телефона, %, раз в пять минут, `T` — какой вид поворотов попросили показать, [Show]; показал всё — `done`.
+ * прозвучало и почему, [Hush], `V` — заряд телефона, %, раз в пять минут, `D` — что оттачивает, [Drill], `T` — какой вид поворотов попросили
+ * показать, [Show]; показал всё — `done`.
  *
  * День катания — мегабайт тридцать, а бот в Телеграме берёт файлы до двадцати. Поэтому запись идёт частями, и каждая
  * читается сама по себе: начинается с того же, на чём кончилась прошлая.
@@ -32,6 +33,7 @@ class Recorder(context: Context, private val head: String, private val part: Lon
     private lateinit var file: Counted
     private lateinit var out: Writer
     private var going = ""
+    private var drill: Drill? = null
     private var showing: String? = null
     private var savedUs = 0L
 
@@ -62,6 +64,11 @@ class Recorder(context: Context, private val head: String, private val part: Lon
         row('C', atUs, what)
     }
 
+    fun drilled(atUs: Long, now: Drill) {
+        drill = now
+        row('D', atUs, "$now")
+    }
+
     /** Дальше — примеры этого вида; `null` — примеры кончились. */
     fun shown(atUs: Long, kind: Kind?) {
         showing = kind?.name
@@ -79,6 +86,7 @@ class Recorder(context: Context, private val head: String, private val part: Lon
     private fun row(kind: Char, atUs: Long, rest: String) {
         if (file.bytes > part) {
             next()
+            drill?.let { out.write("D,$atUs,$it\n") }
             out.write("C,$atUs,$going\n")
             showing?.let { out.write("T,$atUs,$it\n") }
         }

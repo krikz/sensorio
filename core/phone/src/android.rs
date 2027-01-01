@@ -7,7 +7,7 @@ use jni::sys::{jboolean, jfloat, jfloatArray, jint, jlong, jstring};
 use jni::JNIEnv;
 use sensorio_motion::battery;
 use sensorio_motion::body::{Place, Side};
-use sensorio_motion::coach::Sport;
+use sensorio_motion::coach::{Drill, Sport};
 
 use crate::check::Check;
 use crate::Phone;
@@ -111,6 +111,15 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_placed(
 ) {
     if let Some(phone) = core(handle) {
         phone.placed(at_us, metres, close_m, speed);
+    }
+}
+
+/// Что оттачивать, по порядку [`Drill::ALL`] с единицы; ноль — всё подряд.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_drill(_: JNIEnv, _: JClass, handle: jlong, number: jint) {
+    if let Some(phone) = core(handle) {
+        let at = usize::try_from(number - 1).ok();
+        phone.drill(at.and_then(|at| Drill::ALL.get(at)).copied());
     }
 }
 

@@ -6,7 +6,7 @@
 use crate::air::{Air, Flight};
 use crate::body::{Fitting, Lean, Misfit, Mount, Nose, Place, Pose, Side, PLACES};
 use crate::clock::Clock;
-use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_SEEN};
+use crate::coach::{marks, Coach, Drill, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_SEEN};
 use crate::height::Height;
 use crate::kind::Kinds;
 use crate::math::{degrees, Quat, Smooth, Vec3};
@@ -160,8 +160,9 @@ pub struct Run {
     pub reps: u16,
     /// Глубину мерил телефон в кармане: не до параллели, а как в других приседаниях этого подхода.
     pub by_phone: bool,
-    /// Правила по порядку таблицы: сколько раз смотрели и сколько раз вышло.
+    /// Правила по порядку таблицы: сколько раз смотрели и сколько раз вышло. Оттачивал одно — тогда первым стоит оно, дугами, а прочее пусто.
     pub kept: [(u16, u16); RULES],
+    pub drill: Option<Drill>,
 }
 
 /// Повороты в одну сторону.
@@ -227,9 +228,18 @@ impl Run {
         self.chain = self.chain.max(next.chain);
         (self.jumps, self.air_s) = (self.jumps + next.jumps, self.air_s.max(next.air_s));
         (self.from_m, self.to_m) = (self.from_m.or(next.from_m), next.to_m.or(self.to_m));
+        if self.drill != next.drill {
+            (self.drill, self.kept) = (next.drill, next.kept); // взялся за другое: прежний счёт был не о том
+            return;
+        }
         for ((seen, good), next) in self.kept.iter_mut().zip(next.kept) {
             (*seen, *good) = (*seen + next.0, *good + next.1);
         }
+    }
+
+    /// Как зовут то, что считали на этом месте в `kept`.
+    pub fn name(&self, sport: Sport, at: usize) -> &'static str {
+        self.drill.map_or_else(|| sport.rules()[at].name, Drill::name)
     }
 
     pub fn turns(&self) -> u16 {
@@ -348,6 +358,8 @@ const ROLLS: f32 = 0.02;
 
 pub struct Trainer {
     sport: Sport,
+    /// Что человек оттачивает; пусто — всё подряд.
+    drill: Option<Drill>,
     /// Какая нога на доске впереди.
     front: Side,
     /// Позу видит камера, а не датчики.
@@ -426,6 +438,7 @@ impl Trainer {
     pub fn new(sport: Sport, front: Side) -> Self {
         Trainer {
             sport,
+            drill: None,
             front,
             watched: false,
             worn: [false; PLACES],
@@ -592,20 +605,26 @@ impl Trainer {
         self.sport == Sport::Squat && THIGHS.iter().all(|&place| self.mounts[place as usize].is_none())
     }
 
+    /// Оттачивать одно: тренер просит только об этом и о прочем молчит. Пусто — всё подряд.
+    pub fn drill(&mut self, drill: Option<Drill>) {
+        self.drill = drill.filter(|_| self.sport == Sport::Board);
+        self.coach = self.fresh();
+    }
+
     /// Тренер, который ещё ничего не просил.
     fn fresh(&self) -> Coach {
-        if self.watched {
-            Coach::by(SQUAT_SEEN)
-        } else {
-            Coach::new(self.sport)
+        match self.drill {
+            _ if self.watched => Coach::by(SQUAT_SEEN),
+            Some(drill) => Coach::by(drill.rules()),
+            None => Coach::new(self.sport),
         }
     }
 
     /// Нынешний отрезок, даже если он ещё не кончился.
     pub fn summary(&self) -> Run {
-        let mut run = Run { by_phone: self.by_phone(), ..self.run };
-        for (kept, tally) in run.kept.iter_mut().zip(self.coach.tallies()) {
-            *kept = (tally.seen, tally.good);
+        let mut run = Run { by_phone: self.by_phone(), drill: self.drill, ..self.run };
+        if self.drill.is_none() {
+            run.kept = self.coach.tallies().map(|tally| (tally.seen, tally.good));
         }
         run
     }
@@ -615,9 +634,9 @@ impl Trainer {
         self.descents = descents;
     }
 
-    /// Что вышло в прошлом спуске, если он был ещё до этой записи: правила по порядку таблицы.
+    /// Что вышло в прошлом спуске, если он был ещё до этой записи: `kept` спуска, где он оттачивал то же, что сейчас.
     pub fn before(&mut self, kept: [(u16, u16); RULES]) {
-        self.past = Some(Run { kept, ..Run::default() });
+        self.past = Some(Run { kept, drill: self.drill, ..Run::default() });
     }
 
     /// Нынешний спуск вместе с начатым отрезком: который он, всё вместе и прошлый. Ни разу не останавливался — `None`.
@@ -1029,6 +1048,11 @@ impl Trainer {
         let lean = marks[Mark::Lean as usize].filter(|lean| *lean > 0.0);
         let leans = lean.zip(core::mem::replace(&mut self.last_lean, lean)).filter(|_| linked.is_some());
         marks[Mark::LeanShare as usize] = leans.map(|(now, last)| 100.0 * now / last);
+        // с груди ног не видно
+        let legs = |value: Option<f32>| value.filter(|_| self.middle != Some(Place::Chest));
+        (marks[Mark::Bend as usize], marks[Mark::Eight as usize]) = (legs(turn.kind.bend), legs(turn.kind.eight));
+        marks[Mark::Slip as usize] = turn.kind.twisted(lean.unwrap_or_default());
+        marks[Mark::Radius as usize] = turn.kind.radius;
         (self.last, self.rode_us) = (Some(turn), at_us);
         if self.run.turns() == 0 {
             self.run.from_m = from_m;
@@ -1049,16 +1073,23 @@ impl Trainer {
         self.run.add(&turn, [rough, lean, edge, *angle]);
         self.judge(marks[Mark::Lean as usize].filter(|lean| *lean <= 0.0).map(|_| turn.tilt));
         self.run.to_m = self.high().now().or(self.run.to_m);
-        tell(Event::Turn(turn, marks));
         let side = match (self.sport, turn.side == self.front, turn.side) {
             (Sport::Board, true, _) => When::Heel,
             (Sport::Board, false, _) => When::Toe,
             (_, _, Side::Left) => When::Left,
             (_, _, Side::Right) => When::Right,
         };
+        let whens = [When::Turn, side];
         // один телефон советует, только когда уже ясно, что это спуск
-        if self.by_edge || !soft && self.descends() {
-            if let Some(words) = self.coach.look(at_us, &[When::Turn, side], &marks) {
+        let judged = self.by_edge || self.descends() && (!soft || self.drill.is_some_and(|drill| !drill.by_ear()));
+        let good = self.drill.filter(|_| judged).and_then(|_| self.coach.met(&whens, &marks));
+        if let Some(good) = good {
+            let (seen, well) = &mut self.run.kept[0];
+            (*seen, *well) = (*seen + 1, *well + u16::from(good));
+        }
+        tell(Event::Turn(Turn { good, ..turn }, marks));
+        if judged {
+            if let Some(words) = self.coach.look(at_us, &whens, &marks) {
                 tell(Event::Say(words));
             }
         }

@@ -1,7 +1,7 @@
 //! События — словами и строками JSON.
 
 use sensorio_motion::body::{Misfit, Place, Side};
-use sensorio_motion::coach::{Mark, Marks, Sport};
+use sensorio_motion::coach::{Drill, Mark, Marks, Sport};
 use sensorio_motion::kind::Kind;
 use sensorio_motion::trainer::{Arcs, Event, Mean, Run};
 
@@ -66,12 +66,13 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
         Event::Say(words) => format!("{{\"is\":\"say\",\"say\":\"{words}\"}}"),
         // когда кончился — по часам телефона: о первых поворотах спуска ядро говорит задним числом
         Event::Turn(turn, marks) => format!(
-            "{{\"is\":\"turn\",\"side\":\"{}\",\"left\":{},\"to_us\":{},\"seconds\":{:.1},\"most\":{:.0},\"marks\":{},\"kind\":{}}}",
+            "{{\"is\":\"turn\",\"side\":\"{}\",\"left\":{},\"to_us\":{},\"seconds\":{:.1},\"most\":{:.0},\"good\":{},\"marks\":{},\"kind\":{}}}",
             side_name(turn.side, sport, front),
             turn.side == Side::Left,
             turn.to_us,
             turn.seconds(),
             turn.most,
+            turn.good.map_or("null".into(), |good| good.to_string()),
             marks_json(marks),
             kind_json(&turn.kind)
         ),
@@ -278,11 +279,24 @@ pub fn spoken(run: &Run, sport: Sport) -> String {
     if sport == Sport::Squat {
         return set(run);
     }
-    let worst = worst(run, sport).filter(|(_, kept)| !fine(*kept));
-    let weak = worst.map_or(String::new(), |(at, (seen, good))| {
-        format!(" {} — {good} из {seen}.", capital(sport.rules()[at].name))
-    });
+    // что оттачивал — говорим всегда: за тем и ехал
+    let worst = worst(run, sport).filter(|(_, kept)| run.drill.is_some() || !fine(*kept));
+    let weak = worst.map_or_else(|| blind(run).into(), |(at, kept)| came(run.name(sport, at), kept));
     format!("{}.{weak}", turned(run))
+}
+
+/// « Разгрузка вверх — 9 из 12.»
+fn came(name: &str, (seen, good): (u16, u16)) -> String {
+    format!(" {} — {good} из {seen}.", capital(name))
+}
+
+/// Оттачивал, дуг хватает, а судить не по чему: почему.
+fn blind(run: &Run) -> &'static str {
+    match run.drill.filter(|_| run.kept[0].0 == 0 && run.turns() >= LINKED) {
+        Some(Drill::Eight | Drill::Up | Drill::Down) => " Ног не вижу: телефон — в карман штанов.",
+        Some(Drill::Carve) => " Пути не вижу: спутников не слышно.",
+        Some(Drill::Heels) | None => "",
+    }
 }
 
 fn capital(name: &str) -> String {
@@ -292,17 +306,19 @@ fn capital(name: &str) -> String {
 
 /// Над чем работать — и стало ли лучше, чем в прошлом спуске. «Из десяти»: на слух так проще, чем «29 из 61, а было 28 из 58».
 fn compared(run: &Run, past: Option<&Run>, sport: Sport) -> String {
-    let Some((at, kept)) = worst(run, sport) else { return String::new() };
-    let name = sport.rules()[at].name;
-    let past = past.map(|past| past.kept[at]).filter(|(seen, _)| *seen >= ENOUGH && kept.0 >= ENOUGH);
+    let Some((at, kept)) = worst(run, sport) else { return blind(run).into() };
+    let name = run.name(sport, at);
+    let past = past.filter(|past| past.drill == run.drill).map(|past| past.kept[at]);
+    let past = past.filter(|(seen, _)| *seen >= ENOUGH && kept.0 >= ENOUGH);
     let of_ten = |(seen, good): (u16, u16)| (10.0 * f32::from(good) / f32::from(seen)).round() as u32;
     let words = |(seen, good)| in_words(of_ten((seen, good))).to_lowercase();
     match (past, kept) {
-        (Some(past), _) if fine(past) && fine(kept) => String::new(),
+        (Some(past), _) if run.drill.is_none() && fine(past) && fine(kept) => String::new(),
         (Some(past), _) if of_ten(past) == of_ten(kept) => {
             format!(" {} — {} из десяти, как и в прошлый раз.", capital(name), words(kept))
         }
         (Some(past), _) => format!(" {} — {} из десяти, а было {}.", capital(name), words(kept), words(past)),
+        (None, _) if run.drill.is_some() => came(name, kept),
         (None, (seen, good)) if good * 2 < seen => {
             format!(" Над чем работать: {name} — вышло {good} из {seen}.")
         }
@@ -366,7 +382,8 @@ const ENOUGH: u16 = 8;
 
 /// Правило, которое выходит реже всех: какое по счёту, сколько раз смотрели и сколько вышло.
 fn worst(run: &Run, sport: Sport) -> Option<(usize, (u16, u16))> {
-    let looked = run.kept.into_iter().take(sport.rules().len()).enumerate().filter(|(_, (seen, _))| *seen >= 3);
+    let kept = run.kept.into_iter().take(sport.rules().len());
+    let looked = kept.enumerate().filter(|(_, (seen, _))| *seen >= 3);
     looked.min_by_key(|(_, (seen, good))| u32::from(*good) * 100 / u32::from(*seen))
 }
 
@@ -426,12 +443,13 @@ fn leans(run: &Run, sport: Sport, front: Side) -> impl Iterator<Item = String> {
 
 /// Итог по правилам — строками на экран.
 fn rows(run: &Run, sport: Sport) -> impl Iterator<Item = String> + '_ {
-    sport
-        .rules()
-        .iter()
-        .zip(run.kept)
-        .filter(|(rule, (seen, _))| *seen > 0 && rule.mark != Mark::LeanShare) // завал — градусами, ниже
-        .map(|(rule, (seen, good))| format!("{}: {good} из {seen}", rule.name))
+    let rules = sport.rules().iter().enumerate();
+    // завал — градусами, ниже
+    let shown = rules.filter(|(_, rule)| run.drill.is_some() || rule.mark != Mark::LeanShare).map(|(at, _)| at);
+    shown.filter(|at| run.kept[*at].0 > 0).map(move |at| {
+        let (seen, good) = run.kept[at];
+        format!("{}: {good} из {seen}", run.name(sport, at))
+    })
 }
 
 #[cfg(test)]
@@ -508,6 +526,34 @@ mod tests {
         assert_eq!(told((61, 58), Some((58, 41))), " Мягкий вход на пятки — десять из десяти, а было семь.");
         assert_eq!(told((61, 58), Some((58, 56))), "");
         assert_eq!(told((61, 37), Some((5, 1))), ""); // прошлый был совсем короткий
+    }
+
+    /// Что оттачивал — скажет всегда: и хорошо вышло, и плохо, и сравнить не с чем. А со спуском, где оттачивал другое, не сравнит.
+    #[test]
+    fn a_drill_is_always_told() {
+        let with = |drill, kept| {
+            let mut run = Run { left: arcs(30, 60.0), right: arcs(30, 60.0), drill, ..Run::default() };
+            run.kept[0] = kept;
+            run
+        };
+        let (up, down) = (Some(Drill::Up), Some(Drill::Down));
+        assert_eq!(spoken(&with(up, (60, 58)), Sport::Board), "60 поворотов. Разгрузка вверх — 58 из 60.");
+        let told = |now: Run, past: Option<Run>| compared(&now, past.as_ref(), Sport::Board);
+        assert_eq!(told(with(up, (60, 41)), None), " Разгрузка вверх — 41 из 60.");
+        assert_eq!(told(with(up, (60, 41)), Some(with(down, (60, 30)))), " Разгрузка вверх — 41 из 60.");
+        assert_eq!(
+            told(with(up, (60, 41)), Some(with(up, (60, 30)))),
+            " Разгрузка вверх — семь из десяти, а было пять."
+        );
+        assert_eq!(
+            told(with(down, (60, 58)), Some(with(down, (60, 59)))),
+            " Разгрузка вниз — десять из десяти, как и в прошлый раз."
+        );
+        assert_eq!(
+            spoken(&with(Some(Drill::Carve), (0, 0)), Sport::Board),
+            "60 поворотов. Пути не вижу: спутников не слышно."
+        );
+        assert_eq!(rows(&with(up, (60, 41)), Sport::Board).collect::<Vec<_>>(), ["разгрузка вверх: 41 из 60"]);
     }
 
     #[test]

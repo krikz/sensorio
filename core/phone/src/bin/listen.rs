@@ -9,7 +9,7 @@ use std::io::BufRead;
 
 use sensorio::Phone;
 use sensorio_motion::body::{Place, Side};
-use sensorio_motion::coach::Sport;
+use sensorio_motion::coach::{Drill, Sport};
 
 fn bytes(hex: &str) -> Option<Vec<u8>> {
     (0..hex.len() / 2).map(|at| u8::from_str_radix(hex.get(at * 2..at * 2 + 2)?, 16).ok()).collect()
@@ -38,6 +38,7 @@ fn take(phone: &mut Phone, kind: &str, at_us: i64, rest: &str) -> Option<()> {
             let (number, hex) = rest.split_once(',')?;
             phone.packet(place(number)?, &bytes(hex)?, at_us)?;
         }
+        "D" => phone.drill(Drill::ALL.into_iter().find(|drill| format!("{drill:?}") == rest)),
         "C" => {
             let (what, worn) = rest.split_once(' ').unwrap_or((rest, "0"));
             match what {
