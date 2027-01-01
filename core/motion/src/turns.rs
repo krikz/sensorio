@@ -43,10 +43,13 @@ pub struct Sight {
 
 /// По наклону голеней, °: доска или лыжа стоит на канте.
 pub const BY_EDGE: Sight = Sight { enter: 15.0, leave: 7.0, smooth_s: 0.12, whole: 0.0 };
-/// По тому, как поворачивает всё тело, °/с: датчик один, например телефон в кармане. Пологая дуга на тихом ходу — это
-/// градусов пятнадцать в секунду, а плечи качаются и быстрее, но далеко не уходят: поворот — от пятнадцати градусов. Числа —
-/// по записям 105 настоящих спусков, `phone/tools/slopes.py`.
-pub const BY_YAW: Sight = Sight { enter: 14.0, leave: 6.0, smooth_s: 0.5, whole: 15.0 };
+/// По тому, как поворачивает всё тело, °/с: датчик один, например телефон в кармане, и точно известно, что человек едет
+/// ([`crate::snow`]). Короткими дугами на пологом он ходит всего градусов на пятнадцать туда-сюда, сглаженных — на пять. Числа
+/// — по живому спуску на доске и записям 105 чужих, `phone/tools/slopes.py`.
+pub const BY_YAW: Sight = Sight { enter: 6.0, leave: 2.7, smooth_s: 0.5, whole: 5.0 };
+/// То же, когда едет он или идёт — неизвестно: плечи на ходу качаются и быстрее, но далеко не уходят. Поворот — от
+/// пятнадцати градусов.
+pub const BY_YAW_BLIND: Sight = Sight { enter: 14.0, leave: 6.0, smooth_s: 0.5, whole: 15.0 };
 /// Короче — не поворот, а рывок, с.
 const SHORTEST_S: f32 = 0.45;
 
@@ -198,12 +201,24 @@ mod tests {
     fn a_straight_run_has_no_turns() {
         assert_eq!(ride(BY_EDGE, |t| 9.0 * libm::sinf(t * 3.0), 20.0).1, 0);
         assert_eq!(ride(BY_YAW, |t| 60.0 * libm::sinf(t * 40.0), 20.0).1, 0); // тряска
-        assert_eq!(ride(BY_YAW, |t| 30.0 * libm::sinf(t * 5.0), 20.0).1, 0); // плечи качаются по 12°
+        let shoulders = |t: f32, wide: f32| wide * (t / 4.0).min(1.0) * libm::sinf(t * 5.0);
+        assert_eq!(ride(BY_YAW, |t| shoulders(t, 30.0), 20.0).1, 0); // плечи качаются по 12°
+        assert_eq!(ride(BY_YAW_BLIND, |t| shoulders(t, 60.0), 20.0).1, 0); // и по 24°, если идёт
     }
 
     #[test]
     fn a_gentle_arc_is_still_a_turn() {
-        assert_eq!(ride(BY_YAW, |t| 18.0 * libm::sinf(t * core::f32::consts::PI / 3.0), 18.5).1, 6);
+        for sight in [BY_YAW, BY_YAW_BLIND] {
+            assert_eq!(ride(sight, |t| 18.0 * libm::sinf(t * core::f32::consts::PI / 3.0), 18.5).1, 6);
+        }
+    }
+
+    #[test]
+    fn quick_little_turns_are_turns_too() {
+        // курс ходит на 16° туда-сюда, дуга 1,25 с
+        let yaw = |t: f32| 20.0 * libm::sinf(t * core::f32::consts::PI / 1.25);
+        assert!(ride(BY_YAW, yaw, 25.2).1 >= 19);
+        assert_eq!(ride(BY_YAW_BLIND, yaw, 25.2).1, 0);
     }
 
     #[test]

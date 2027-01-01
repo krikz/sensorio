@@ -2,8 +2,8 @@
 //!
 //! `zcat запись.csv.gz | cargo run --release -p sensorio-phone --bin listen [--curve]`
 //!
-//! Печатает события с секундами от начала; `--curve` — ещё и кривую: десять раз в секунду поворот тела и наклоны, чтобы
-//! нарисовать и увидеть, где порог неправ. Вид записи — `app`, `Recorder.kt`.
+//! Печатает события с секундами от начала; `--curve` — ещё и кривую: десять раз в секунду наклоны, поворот тела и едет ли
+//! человек, чтобы нарисовать и увидеть, где порог неправ. Вид записи — `app`, `Recorder.kt`.
 
 use std::io::BufRead;
 
@@ -75,7 +75,7 @@ fn main() {
         if curve && at_us - drawn_us >= 100_000 {
             drawn_us = at_us;
             let row = phone.drawn().map(|value| if value.is_nan() { String::new() } else { format!("{value:.1}") });
-            println!("#{:.2},{}", second(at_us), row.join(","));
+            println!("#{:.2},{},{:?}", second(at_us), row.join(","), phone.rides(at_us));
         }
     }
     if let Some(told) = phone.sum_up() {

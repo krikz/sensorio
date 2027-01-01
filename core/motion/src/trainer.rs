@@ -9,7 +9,8 @@ use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_S
 use crate::height::Height;
 use crate::math::{degrees, Quat, Smooth};
 use crate::packet;
-use crate::turns::{Now, Rep, Reps, Turn, Turns, BY_EDGE, BY_EYE, BY_KNEE, BY_THIGH, BY_YAW};
+use crate::snow::{Slides, Snow};
+use crate::turns::{Now, Rep, Reps, Sight, Turn, Turns, BY_EDGE, BY_EYE, BY_KNEE, BY_THIGH, BY_YAW, BY_YAW_BLIND};
 
 /// Шаг позы и насколько она отстаёт, мкс.
 const STEP_US: i64 = 20_000;
@@ -17,7 +18,7 @@ const LATE_US: i64 = 250_000;
 /// Дыра больше этой — датчика в этот момент не было, мкс.
 const GAP_US: i64 = 200_000;
 /// Столько датчика не слышно — о нём пора сказать, мкс. Откликнуться в первый раз — дольше: телефон зовёт их по одному. И
-/// дольше этого не ждём никого.
+/// дольше этого не ждём никого. Свой датчик телефон не теряет, но раз в три минуты может замолчать секунды на три.
 const GONE_US: i64 = 3_000_000;
 const JOIN_US: i64 = 20_000_000;
 /// Приседания видны по бёдрам.
@@ -37,6 +38,8 @@ struct Track {
     /// Датчика не слышно — и не слышно так давно, что ждать его незачем.
     gone: bool,
     lost: bool,
+    /// Это датчик самого телефона.
+    own: bool,
 }
 
 impl Track {
@@ -47,6 +50,7 @@ impl Track {
         heard_us: i64::MIN / 2,
         gone: false,
         lost: false,
+        own: false,
     };
 
     fn push(&mut self, at_us: i64, turn: Quat) {
@@ -121,6 +125,8 @@ pub struct Run {
     pub to_us: i64,
     pub left: Arcs,
     pub right: Arcs,
+    /// Сколько раз повернул не туда же, куда в прошлый раз.
+    pub swaps: u16,
     /// Насколько спустился, м; барометра в телефоне нет — пусто.
     pub drop_m: Option<f32>,
     pub reps: u16,
@@ -140,6 +146,12 @@ pub struct Arcs {
 impl Run {
     pub fn turns(&self) -> u16 {
         self.left.count + self.right.count
+    }
+
+    /// Это спуск, а не толчки ногой по ровному у подъёмника: едут то влево, то вправо. В живых записях дуги чередуются в девяти
+    /// случаях из десяти, а толчки — в пяти-семи.
+    pub fn sure(&self) -> bool {
+        self.turns() >= RUN_TURNS && 4 * self.swaps >= 3 * (self.turns() - 1)
     }
 
     fn add(&mut self, turn: &Turn) {
@@ -198,9 +210,12 @@ const A_SQUAT: f32 = 50.0;
 const HALF_US: i64 = 3_000_000;
 /// Числа поворота сглажены на столько секунд: снег трясёт ногу.
 const EASE_S: f32 = 0.1;
-/// Столько без поворотов — спуск кончился, мкс; поворотов меньше — и спуска не было.
+/// Не видно, едет человек или нет, — спуск кончился, когда он столько не поворачивал, мкс. Поворотов меньше — и спуска не
+/// было.
 const OVER_US: i64 = 12_000_000;
 const RUN_TURNS: u16 = 4;
+/// Пока не ясно, едет ли он, повороты ждут: столько за это время и набирается.
+const EARLY: usize = 16;
 /// Дуги сравниваем, если вторая началась сразу за первой, мкс.
 const LINKED_US: i64 = 1_500_000;
 
@@ -222,7 +237,7 @@ pub struct Trainer {
     tries: u8,
     next_us: Option<i64>,
     pose: Pose,
-    turns: Option<Turns>,
+    turns: Option<(Turns, Sight)>,
     by_edge: bool,
     reps: Reps,
     /// Два самых глубоких приседания подхода, °.
@@ -238,6 +253,9 @@ pub struct Trainer {
     /// Высота по барометру телефона — и с какой начат спуск, м.
     height: Height,
     top_m: Option<f32>,
+    /// Едет ли по снегу — по тряске телефона, и повороты, которые ждут ответа.
+    snow: Snow,
+    early: [Option<(Turn, Marks)>; EARLY],
     coach: Coach,
     /// Приседает с одним телефоном в кармане: с какого времени он стоит спокойно и видели ли уже стойку.
     calm_us: Option<i64>,
@@ -278,6 +296,8 @@ impl Trainer {
             run: Run::default(),
             height: Height::default(),
             top_m: None,
+            snow: Snow::default(),
+            early: [None; EARLY],
             coach: Coach::new(sport),
             calm_us: None,
             levelled: false,
@@ -307,12 +327,25 @@ impl Trainer {
     pub fn moved(&mut self, place: Place, at_us: i64, turn: Quat) {
         let track = &mut self.tracks[place as usize];
         track.push(at_us, turn);
-        track.heard_us = at_us;
+        (track.heard_us, track.own) = (at_us, true);
     }
 
     /// Высота телефона, м, — от чего угодно: считается, только пока человек едет вниз. Нет барометра — считается всегда.
     pub fn rose(&mut self, at_us: i64, metres: f32) {
         self.height.next(at_us, metres);
+    }
+
+    /// Как сильно тянет телефон, g: по тряске видно, едет человек, идёт или стоит. Не говорили — повороты считаются всегда.
+    pub fn shook(&mut self, at_us: i64, pull: f32) {
+        self.snow.next(at_us, pull);
+    }
+
+    /// Едет ли человек вниз: что скажут снег и барометр. Оба молчат — верим поворотам на слово.
+    pub fn rides(&self, at_us: i64) -> Slides {
+        if self.height.sinks() == Some(false) {
+            return Slides::No;
+        }
+        self.snow.slides(at_us).unwrap_or(Slides::Yes)
     }
 
     /// Примерить надетые датчики: дождаться всех, постоять, присесть. Телефона в кармане это не касается: он не пристёгнут,
@@ -411,8 +444,10 @@ impl Trainer {
         let waits_us = *self.waits_us.get_or_insert(now_us);
         for place in Place::ALL {
             let track = &mut self.tracks[place as usize];
-            let (silent_us, patience_us) =
-                if track.count > 0 { (now_us - track.heard_us, GONE_US) } else { (now_us - waits_us, JOIN_US) };
+            let (silent_us, patience_us) = match track.count {
+                0 => (now_us - waits_us, JOIN_US),
+                _ => (now_us - track.heard_us, if track.own { JOIN_US } else { GONE_US }),
+            };
             let gone = silent_us > patience_us && (track.count > 0 || self.worn[place as usize]);
             track.lost = silent_us > JOIN_US;
             if gone != track.gone {
@@ -611,57 +646,96 @@ impl Trainer {
             && [Place::LeftShank, Place::RightShank]
                 .iter()
                 .any(|&place| self.mounts[place as usize].is_some() && self.tracks[place as usize].alive());
-        if self.turns.is_none() || self.by_edge != by_edge {
-            self.by_edge = by_edge;
-            self.turns = Some(Turns::new(if by_edge { BY_EDGE } else { BY_YAW }));
+        self.by_edge = by_edge;
+        let slides = self.snow.slides(at_us);
+        let sight = match slides {
+            _ if by_edge => BY_EDGE,
+            Some(_) => BY_YAW,
+            None => BY_YAW_BLIND,
+        };
+        let long = at_us - self.run.to_us >= OVER_US;
+        let over = match slides {
+            Some(Slides::No) => true,
+            Some(_) => long && self.height.sinks() == Some(false), // бугель тянет в гору
+            None => long,
+        };
+        if over {
+            self.over(tell);
+        }
+        match self.rides(at_us) {
+            Slides::No => self.early = [None; EARLY],
+            Slides::Maybe => {}
+            Slides::Yes => {
+                for (turn, marks) in core::mem::take(&mut self.early).into_iter().flatten() {
+                    self.turned(at_us, turn, marks, tell);
+                }
+            }
         }
         let Some(swing) = (if by_edge { self.edge() } else { self.pose.yaw }) else { return };
         let now_marks = self.marks();
-        let Some(turns) = &mut self.turns else { return };
+        let turns = match &mut self.turns {
+            Some((turns, by)) if *by == sight => turns,
+            other => &mut other.insert((Turns::new(sight), sight)).0,
+        };
         match turns.next(at_us, swing, STEP_US as f32 / 1e6) {
-            Now::Straight => self.over(at_us, tell),
+            Now::Straight => {}
             Now::Turning { deeper } => {
                 if deeper {
                     self.deepest = now_marks;
                 }
             }
-            Now::Done(_) if self.height.sinks() == Some(false) => {} // повернулся, но не едет
             Now::Done(turn) => {
                 let mut marks = self.deepest;
-                let last = self.last.filter(|last| last.side != turn.side && turn.from_us - last.to_us < LINKED_US);
-                marks[Mark::Arc as usize] = last.map(|last| 100.0 * turn.seconds() / last.seconds());
                 if !self.by_edge {
                     marks[Mark::ShinGap as usize] = None; // едет плугом и сам это знает
                 }
-                self.last = Some(turn);
-                if self.run.turns() == 0 {
-                    self.top_m = self.height.before();
-                }
-                self.run.add(&turn);
-                self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
-                tell(Event::Turn(turn, marks));
-                let side = match (self.sport, turn.side == self.front, turn.side) {
-                    (Sport::Board, true, _) => When::Heel,
-                    (Sport::Board, false, _) => When::Toe,
-                    (_, _, Side::Left) => When::Left,
-                    (_, _, Side::Right) => When::Right,
-                };
-                if let Some(words) = self.coach.look(at_us, &[When::Turn, side], &marks) {
-                    tell(Event::Say(words));
+                match self.rides(at_us) {
+                    Slides::Yes => self.turned(at_us, turn, marks, tell),
+                    Slides::Maybe => {
+                        self.early.rotate_left(1);
+                        self.early[EARLY - 1] = Some((turn, marks));
+                    }
+                    Slides::No => {} // повернулся, но не едет
                 }
             }
         }
     }
 
-    /// Давно без поворотов — спуск кончился.
-    fn over(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
-        if self.run.turns() == 0 || at_us - self.run.to_us < OVER_US {
-            return;
+    /// Был поворот: в счёт, на экран и тренеру.
+    fn turned(&mut self, at_us: i64, turn: Turn, mut marks: Marks, tell: &mut dyn FnMut(Event)) {
+        let other = self.last.filter(|last| last.side != turn.side);
+        let linked = other.filter(|last| turn.from_us - last.to_us < LINKED_US);
+        marks[Mark::Arc as usize] = linked.map(|last| 100.0 * turn.seconds() / last.seconds());
+        self.last = Some(turn);
+        if self.run.turns() == 0 {
+            self.top_m = self.height.before();
         }
-        if self.run.turns() >= RUN_TURNS {
+        self.run.swaps += u16::from(other.is_some());
+        self.run.add(&turn);
+        self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
+        tell(Event::Turn(turn, marks));
+        let side = match (self.sport, turn.side == self.front, turn.side) {
+            (Sport::Board, true, _) => When::Heel,
+            (Sport::Board, false, _) => When::Toe,
+            (_, _, Side::Left) => When::Left,
+            (_, _, Side::Right) => When::Right,
+        };
+        // один телефон советует, только когда уже ясно, что это спуск
+        if self.by_edge || self.run.sure() {
+            if let Some(words) = self.coach.look(at_us, &[When::Turn, side], &marks) {
+                tell(Event::Say(words));
+            }
+        }
+    }
+
+    /// Спуск кончился — если он был.
+    fn over(&mut self, tell: &mut dyn FnMut(Event)) {
+        if self.run.sure() {
             tell(Event::Run(self.summary()));
         }
-        self.again();
+        if self.run.turns() > 0 {
+            self.again();
+        }
     }
 
     /// Как быстро поворачивается самый непоседливый датчик, °/с.
