@@ -3,6 +3,7 @@
 //! Телефон отдаёт сюда пакеты и зовёт [`Trainer::run`]; назад приходят события: что сказать, какой был поворот, какой
 //! датчик пропал. Поза собирается с опозданием в четверть секунды — чтобы успели дойти пакеты всех датчиков.
 
+use crate::air::{Air, Flight};
 use crate::body::{Fitting, Lean, Misfit, Mount, Nose, Place, Pose, Side, PLACES};
 use crate::clock::Clock;
 use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_SEEN};
@@ -118,6 +119,8 @@ pub enum Event {
     Turn(Turn, Marks),
     /// Было приседание: которое по счёту и что в самом низу.
     Rep(u16, Marks),
+    /// Прыгнул и поехал дальше: сколько секунд был в воздухе и рекорд ли это — с тех пор как поехал.
+    Jump(f32, bool),
     /// Отрезок кончился: человек остановился или давно едет прямо.
     Run(Run),
     /// Спуск кончился: человек давно не едет — он на подъёмнике. Который по счёту и все отрезки вместе.
@@ -150,6 +153,9 @@ pub struct Run {
     /// На какой высоте начал и на какой кончил, м; ни барометра, ни спутников — пусто.
     pub from_m: Option<f32>,
     pub to_m: Option<f32>,
+    /// Сколько раз прыгнул и сколько длился самый долгий прыжок, с.
+    pub jumps: u16,
+    pub air_s: f32,
     pub reps: u16,
     /// Глубину мерил телефон в кармане: не до параллели, а как в других приседаниях этого подхода.
     pub by_phone: bool,
@@ -218,6 +224,7 @@ impl Run {
         (self.swaps, self.astray, self.seen) =
             (self.swaps + next.swaps, self.astray + next.astray, self.seen + next.seen);
         self.chain = self.chain.max(next.chain);
+        (self.jumps, self.air_s) = (self.jumps + next.jumps, self.air_s.max(next.air_s));
         (self.from_m, self.to_m) = (self.from_m.or(next.from_m), next.to_m.or(self.to_m));
         for ((seen, good), next) in self.kept.iter_mut().zip(next.kept) {
             (*seen, *good) = (*seen + next.0, *good + next.1);
@@ -334,6 +341,9 @@ type Waits = (Turn, Marks, Option<f32>);
 const LINKED_US: i64 = 1_500_000;
 /// Датчик молчал дольше — начатый поворот уже не тот, мкс.
 const LOST_US: i64 = 1_000_000;
+/// Прыжок засчитан, если через столько после приземления, мкс, его всё ещё трясёт хотя бы настолько, g: поехал дальше, а не упал.
+const ROLLS_US: i64 = 2_000_000;
+const ROLLS: f32 = 0.02;
 
 pub struct Trainer {
     sport: Sport,
@@ -392,6 +402,10 @@ pub struct Trainer {
     snow: Snow,
     early: [Option<Waits>; EARLY],
     rough: Rough,
+    /// Прыжки: прошлый, о котором ещё не сказано, и самый долгий с тех пор, как поехал, с.
+    air: Air,
+    flew: Option<Flight>,
+    record_s: f32,
     coach: Coach,
     /// Приседает с одним телефоном в кармане: с какого времени он стоит спокойно и видели ли уже стойку.
     calm_us: Option<i64>,
@@ -449,6 +463,9 @@ impl Trainer {
             snow: Snow::default(),
             early: [None; EARLY],
             rough: Rough::default(),
+            air: Air::default(),
+            flew: None,
+            record_s: 0.0,
             coach: Coach::new(sport),
             calm_us: None,
             levelled: false,
@@ -495,6 +512,7 @@ impl Trainer {
     pub fn shook(&mut self, at_us: i64, pull: f32) {
         self.snow.next(at_us, pull);
         self.rough.next(at_us, pull);
+        self.flew = self.air.next(at_us, pull).or(self.flew);
     }
 
     /// Едет ли человек вниз: что скажут снег, спутники и барометр. Все молчат — верим поворотам на слово.
@@ -547,6 +565,7 @@ impl Trainer {
         (self.reps, self.lowest, self.halves) = (Reps::default(), [0.0; 2], 0);
         (self.whole, self.parts, self.descents) = (Run::default(), 0, 0);
         (self.last, self.run, self.coach) = (None, Run::default(), self.fresh());
+        (self.flew, self.record_s) = (None, 0.0);
         if self.by_phone() {
             self.fittings = [Fitting::default(); PLACES];
             (self.calm_us, self.levelled) = (None, false);
@@ -901,6 +920,7 @@ impl Trainer {
             self.over(tell);
         }
         self.lifted(at_us, slides, tell);
+        self.landed(at_us, tell);
         match self.rides(at_us) {
             Slides::No => {
                 self.early = [None; EARLY];
@@ -956,6 +976,21 @@ impl Trainer {
                 }
             }
         }
+    }
+
+    /// Прыгнул — и едет дальше. Прыгают и стоя, сбить с доски снег, и падая: таких прыжков не считаем.
+    fn landed(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
+        let Some(flight) = self.flew.filter(|flight| at_us - flight.landed_us >= ROLLS_US) else { return };
+        self.flew = None;
+        let after = self.rough.between(flight.landed_us, flight.landed_us + ROLLS_US);
+        let rolls = after.is_some_and(|rough| rough > ROLLS);
+        if !rolls || self.rides(at_us) != Slides::Yes {
+            return;
+        }
+        let record = self.record_s > 0.0 && flight.seconds > self.record_s;
+        self.record_s = self.record_s.max(flight.seconds);
+        (self.run.jumps, self.run.air_s) = (self.run.jumps + 1, self.run.air_s.max(flight.seconds));
+        tell(Event::Jump(flight.seconds, record));
     }
 
     /// Был поворот: в счёт, на экран и тренеру.
