@@ -9,6 +9,7 @@ use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_S
 use crate::height::Height;
 use crate::math::{degrees, Quat, Smooth};
 use crate::packet;
+use crate::rough::Rough;
 use crate::snow::{Slides, Snow};
 use crate::turns::{Now, Rep, Reps, Sight, Turn, Turns, BY_EDGE, BY_EYE, BY_KNEE, BY_THIGH, BY_YAW, BY_YAW_BLIND};
 
@@ -125,8 +126,9 @@ pub struct Run {
     pub to_us: i64,
     pub left: Arcs,
     pub right: Arcs,
-    /// Сколько раз повернул не туда же, куда в прошлый раз.
+    /// Сколько раз повернул не туда же, куда в прошлый раз, — и самая длинная цепочка таких поворотов без перерыва.
     pub swaps: u16,
+    pub chain: u16,
     /// Насколько спустился, м; барометра в телефоне нет — пусто.
     pub drop_m: Option<f32>,
     pub reps: u16,
@@ -141,6 +143,8 @@ pub struct Run {
 pub struct Arcs {
     pub count: u16,
     pub seconds: f32,
+    /// Насколько трясло, g: сумма по поворотам.
+    pub rough: f32,
 }
 
 impl Run {
@@ -148,10 +152,10 @@ impl Run {
         self.left.count + self.right.count
     }
 
-    /// Это спуск, а не толчки ногой по ровному у подъёмника: едут то влево, то вправо. В живых записях дуги чередуются в девяти
-    /// случаях из десяти, а толчки — в пяти-семи.
+    /// Это спуск, а не толчки ногой по ровному у подъёмника: едут то влево, то вправо. В трёх живых записях дуги чередуются в
+    /// девяти случаях из десяти, а толчки — в пяти-семи; подряд без перерыва — от шестнадцати дуг, а толчков — не больше восьми.
     pub fn sure(&self) -> bool {
-        self.turns() >= RUN_TURNS && 4 * self.swaps >= 3 * (self.turns() - 1)
+        self.chain >= CHAIN || self.turns() >= RUN_TURNS && 4 * self.swaps >= 3 * (self.turns() - 1)
     }
 
     fn add(&mut self, turn: &Turn) {
@@ -162,6 +166,7 @@ impl Run {
         let arcs = if turn.side == Side::Left { &mut self.left } else { &mut self.right };
         arcs.count += 1;
         arcs.seconds += turn.seconds();
+        arcs.rough += turn.rough.unwrap_or_default();
     }
 }
 
@@ -214,6 +219,8 @@ const EASE_S: f32 = 0.1;
 /// было.
 const OVER_US: i64 = 12_000_000;
 const RUN_TURNS: u16 = 4;
+/// Столько поворотов подряд, то туда, то сюда, бывает только на спуске.
+const CHAIN: u16 = 10;
 /// Пока не ясно, едет ли он, повороты ждут: столько за это время и набирается.
 const EARLY: usize = 16;
 /// Дуги сравниваем, если вторая началась сразу за первой, мкс.
@@ -247,8 +254,9 @@ pub struct Trainer {
     easing: [Smooth; MARKS],
     /// Числа в глубине нынешнего движения.
     deepest: Marks,
-    /// Прошлый поворот и нынешний спуск.
+    /// Прошлый поворот, сколько их уже подряд без перерыва — то туда, то сюда, — и нынешний спуск.
     last: Option<Turn>,
+    chain: u16,
     run: Run,
     /// Высота по барометру телефона — и с какой начат спуск, м.
     height: Height,
@@ -256,6 +264,7 @@ pub struct Trainer {
     /// Едет ли по снегу — по тряске телефона, и повороты, которые ждут ответа.
     snow: Snow,
     early: [Option<(Turn, Marks)>; EARLY],
+    rough: Rough,
     coach: Coach,
     /// Приседает с одним телефоном в кармане: с какого времени он стоит спокойно и видели ли уже стойку.
     calm_us: Option<i64>,
@@ -293,11 +302,13 @@ impl Trainer {
             easing: [Smooth::default(); MARKS],
             deepest: [None; MARKS],
             last: None,
+            chain: 0,
             run: Run::default(),
             height: Height::default(),
             top_m: None,
             snow: Snow::default(),
             early: [None; EARLY],
+            rough: Rough::default(),
             coach: Coach::new(sport),
             calm_us: None,
             levelled: false,
@@ -338,6 +349,7 @@ impl Trainer {
     /// Как сильно тянет телефон, g: по тряске видно, едет человек, идёт или стоит. Не говорили — повороты считаются всегда.
     pub fn shook(&mut self, at_us: i64, pull: f32) {
         self.snow.next(at_us, pull);
+        self.rough.next(at_us, pull);
     }
 
     /// Едет ли человек вниз: что скажут снег и барометр. Оба молчат — верим поворотам на слово.
@@ -685,6 +697,7 @@ impl Trainer {
                 }
             }
             Now::Done(turn) => {
+                let turn = Turn { rough: self.rough.between(turn.from_us, turn.to_us), ..turn };
                 let mut marks = self.deepest;
                 if !self.by_edge {
                     marks[Mark::ShinGap as usize] = None; // едет плугом и сам это знает
@@ -706,11 +719,15 @@ impl Trainer {
         let other = self.last.filter(|last| last.side != turn.side);
         let linked = other.filter(|last| turn.from_us - last.to_us < LINKED_US);
         marks[Mark::Arc as usize] = linked.map(|last| 100.0 * turn.seconds() / last.seconds());
+        marks[Mark::Rough as usize] =
+            linked.and_then(|last| last.rough).zip(turn.rough).map(|(last, rough)| 100.0 * rough / last.max(1e-3));
         self.last = Some(turn);
         if self.run.turns() == 0 {
             self.top_m = self.height.before();
         }
         self.run.swaps += u16::from(other.is_some());
+        self.chain = if linked.is_some() { self.chain + 1 } else { 1 };
+        self.run.chain = self.run.chain.max(self.chain);
         self.run.add(&turn);
         self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
         tell(Event::Turn(turn, marks));
