@@ -13,7 +13,6 @@ import argparse
 import gzip
 import hashlib
 import json
-import math
 import shutil
 import subprocess
 import sys
