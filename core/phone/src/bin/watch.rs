@@ -3,8 +3,8 @@
 //! `cargo run --release -p sensorio-phone --bin watch`
 //!
 //! В stdin — по строке на кадр: `секунда,голень Л,голень П,бедро Л,бедро П,спина` — наклоны от отвеса, °: вперёд — плюс,
-//! назад — минус, не видно — пусто. В stdout сразу — события строками JSON: приседание, что сказать, а когда кадры кончатся —
-//! итог подхода. Кадры могут идти редко: между ними поза достраивается.
+//! назад — минус, не видно — пусто. Хватит одного бедра; спина нужна, чтобы о ней говорить. В stdout сразу — события строками JSON:
+//! приседание, что сказать, а когда кадры кончатся — итог подхода. Кадры могут идти редко: между ними поза достраивается.
 
 use std::io::{BufRead, Write};
 
@@ -38,7 +38,7 @@ fn pose(at_us: i64, forward: impl Fn(usize) -> Option<f32>) -> Pose {
 }
 
 fn main() {
-    let mut trainer = Trainer::watching(Sport::Squat);
+    let mut trainer = Trainer::watching();
     let mut out = std::io::stdout().lock();
     let mut tell = |event: Event| {
         writeln!(out, "{}", told::json(&event, Sport::Squat, Side::Left))

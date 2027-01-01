@@ -105,23 +105,31 @@ impl Turns {
     }
 }
 
-/// По чему видно приседание, °: присел — больше первого, встал — меньше второго.
+/// По чему видно приседание.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dip {
+    /// Присел — больше этого, °.
     pub down: f32,
+    /// Начал приседать и раздумал — больше этого. Мельче нарочно не приседают: человек просто переступил.
+    pub half: f32,
+    /// Встал — меньше этого.
     pub risen: f32,
+    /// Быстрее не приседают, мкс.
+    pub least_us: i64,
 }
 
+/// Короче этого — шаг, мкс: бедро и колено ходят в нём так же далеко.
+const STEP_US: i64 = 650_000;
+
 /// По сгибу колена.
-pub const BY_KNEE: Dip = Dip { down: 45.0, risen: 20.0 };
+pub const BY_KNEE: Dip = Dip { down: 45.0, half: 31.5, risen: 20.0, least_us: STEP_US };
 /// По наклону бедра. Телефон в кармане штанов повторяет бедро не целиком: в первой живой записи присед — это 38–47°.
-pub const BY_THIGH: Dip = Dip { down: 25.0, risen: 12.0 };
+pub const BY_THIGH: Dip = Dip { down: 25.0, half: 17.5, risen: 12.0, least_us: STEP_US };
+/// По бедру, которое видит камера, — целиком, а не через карман. На ходу оно наклоняется до 35°, не дальше, и частым приседаниям, раз
+/// в секунду, можно верить. Короче — это один кадр, на котором камера ошиблась.
+pub const BY_EYE: Dip = Dip { down: 45.0, half: 40.0, risen: 20.0, least_us: 450_000 };
 /// Встал — это и когда от глубины осталась такая доля: телефон в кармане за подход съезжает.
 const RISEN_SHARE: f32 = 0.4;
-/// Быстрее не приседают, мкс: это шаг, бедро и колено ходят в нём так же далеко. И мельче не приседают нарочно: человек
-/// просто переступил, — доля от порога приседания.
-const STEP_US: i64 = 650_000;
-const SWAY_SHARE: f32 = 0.7;
 
 /// Приседания: ушёл вниз и вернулся.
 #[derive(Clone, Copy, Debug, Default)]
@@ -145,9 +153,9 @@ impl Reps {
     pub fn next(&mut self, at_us: i64, bend: f32, dip: Dip) -> (Option<Rep>, bool) {
         if bend < dip.risen.max(self.deepest * RISEN_SHARE) {
             let Reps { since_us, deepest } = core::mem::take(self);
-            let slow = since_us.is_some_and(|since_us| at_us - since_us >= STEP_US);
+            let slow = since_us.is_some_and(|since_us| at_us - since_us >= dip.least_us);
             let rep = if deepest > dip.down { Rep::Full(deepest) } else { Rep::Half(deepest) };
-            return ((slow && deepest > dip.down * SWAY_SHARE).then_some(rep), false);
+            return ((slow && deepest > dip.half).then_some(rep), false);
         }
         self.since_us.get_or_insert(at_us);
         let deeper = bend > self.deepest;

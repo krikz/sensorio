@@ -155,6 +155,13 @@ pub const SQUAT: &[Rule] = &[
     ),
 ];
 
+/// То же, когда смотрит камера. Кадров в секунду мало, самый низ попадает между ними, и угол она меряет с ошибкой в несколько градусов:
+/// пороги мягче. Ноги порознь так точно ей не видно.
+pub const SQUAT_SEEN: &[Rule] = &[
+    rule("спина", When::Rep, Mark::Back, Need::AtMost(50.0), "Спину ровнее.", "Спина ровная."),
+    rule("глубина", When::Rep, Mark::Thigh, Need::AtLeast(75.0), "Глубже.", "Глубина есть."),
+];
+
 /// Правил ни в одной таблице не больше.
 pub const RULES: usize = 6;
 
@@ -203,13 +210,11 @@ pub struct Coach {
 
 impl Coach {
     pub fn new(sport: Sport) -> Self {
-        Coach {
-            rules: sport.rules(),
-            tallies: [Tally::default(); RULES],
-            focus: None,
-            said_us: -QUIET_US,
-            asked_us: -SAME_US,
-        }
+        Self::by(sport.rules())
+    }
+
+    pub fn by(rules: &'static [Rule]) -> Self {
+        Coach { rules, tallies: [Tally::default(); RULES], focus: None, said_us: -QUIET_US, asked_us: -SAME_US }
     }
 
     /// Можно ли сказать что-то кроме правил: молчим ли уже столько. Можно — значит, уже говорят.
