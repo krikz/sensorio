@@ -57,6 +57,20 @@ fn every_little_turn_of_the_run_is_counted() {
 }
 
 #[test]
+fn the_body_leans_into_every_turn() {
+    // размечено по самому наклону, без ядра: на пятках 25°, на носках 27°
+    let told = told("спуск", 1.0);
+    let leans = |left: bool| {
+        let turns = told.iter().filter(|(_, event)| event["is"] == "turn" && event["left"] == left);
+        turns.filter_map(|(_, event)| event["marks"]["lean"].as_f64()).collect::<Vec<_>>()
+    };
+    for side in [leans(true), leans(false)] {
+        let mean = side.iter().sum::<f64>() / side.len() as f64;
+        assert!(side.len() >= 16 && (22.0..32.0).contains(&mean), "{mean}: {side:?}");
+    }
+}
+
+#[test]
 fn a_phone_on_the_chest_feels_less_and_still_sees_the_run() {
     let found = turns(&told("спуск", 2.0)).len();
     assert!((36..=46).contains(&found), "{found}");

@@ -14,5 +14,6 @@ pub mod math;
 pub mod packet;
 pub mod rough;
 pub mod snow;
+pub mod sway;
 pub mod trainer;
 pub mod turns;

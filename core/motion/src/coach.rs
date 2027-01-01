@@ -50,9 +50,13 @@ pub enum Mark {
     Arc,
     /// Насколько в ней трясёт сильнее, чем в прошлой, %: 100 — поровну. Видно одному телефону.
     Rough,
+    /// Насколько всё тело завалилось в поворот, ° — по одному датчику, как бы он ни лежал ([`crate::sway`]).
+    Lean,
+    /// То же против прошлой дуги, в другую сторону, %: 100 — поровну.
+    LeanShare,
 }
 
-pub const MARKS: usize = 10;
+pub const MARKS: usize = 12;
 
 /// Числа одного момента.
 pub type Marks = [Option<f32>; MARKS];
@@ -68,6 +72,8 @@ const ALL: [Mark; MARKS] = [
     Mark::Thigh,
     Mark::Arc,
     Mark::Rough,
+    Mark::Lean,
+    Mark::LeanShare,
 ];
 
 /// Все числа позы. `front` — какая нога впереди на доске.
@@ -87,7 +93,7 @@ pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
             (one, other) => one.or(other),
         },
         Mark::Thigh => both(&|side| Some(-pose.thigh(side)?.forward)),
-        Mark::Arc | Mark::Rough => None, // это числа поворота, а не позы
+        Mark::Arc | Mark::Rough | Mark::Lean | Mark::LeanShare => None, // это числа поворота, а не позы
     })
 }
 
@@ -140,6 +146,23 @@ pub const BOARD: &[Rule] = &[
     ),
     rule("дуга на пятках", When::Heel, Mark::Arc, Need::AtLeast(60.0), "На пятках держи дольше.", "Дуги ровные."),
     rule("дуга на носках", When::Toe, Mark::Arc, Need::AtLeast(60.0), "На носках держи дольше.", "Дуги ровные."),
+    // на двух живых спусках, где стороны ровные, мельче трёх пятых прошлой — одна дуга из шестидесяти
+    rule(
+        "завал на пятках",
+        When::Heel,
+        Mark::LeanShare,
+        Need::AtLeast(60.0),
+        "На пятках ложись смелее.",
+        "Завал ровный.",
+    ),
+    rule(
+        "завал на носках",
+        When::Toe,
+        Mark::LeanShare,
+        Need::AtLeast(60.0),
+        "На носках ложись смелее.",
+        "Завал ровный.",
+    ),
 ];
 
 /// Пороги — по двенадцати инструкторам, снятым на склоне (`sim/tests/ski.rs`): ни в одном виде поворотов тренер их не
@@ -175,7 +198,7 @@ pub const SQUAT_SEEN: &[Rule] = &[
 ];
 
 /// Правил ни в одной таблице не больше.
-pub const RULES: usize = 8;
+pub const RULES: usize = 10;
 
 impl Sport {
     pub fn rules(self) -> &'static [Rule] {
@@ -291,7 +314,7 @@ impl Coach {
         }
         let place = (0..self.rules.len()).find(|&place| {
             let tally = &self.tallies[place];
-            let arcs = matches!(self.rules[place].mark, Mark::Arc | Mark::Rough);
+            let arcs = matches!(self.rules[place].mark, Mark::Arc | Mark::Rough | Mark::LeanShare);
             let (look, bad) = if arcs { LOOK_AT_ARCS } else { LOOK };
             let seen = (tally.past & ((1 << look) - 1)).count_ones();
             fresh[place] == Some(false) && !tally.left && seen >= bad

@@ -41,19 +41,24 @@ pub struct Sight {
     pub leave: f32,
     pub smooth_s: f32,
     pub whole: f32,
+    /// Ослаб и за столько секунд вернулся в ту же сторону — это тот же поворот.
+    pub again_s: f32,
+    /// Короче — не поворот, а рывок или шаг, с.
+    pub least_s: f32,
 }
 
 /// По наклону голеней, °: доска или лыжа стоит на канте.
-pub const BY_EDGE: Sight = Sight { enter: 15.0, leave: 7.0, smooth_s: 0.12, whole: 0.0 };
-/// По тому, как поворачивает всё тело, °/с: датчик один, например телефон в кармане, и точно известно, что человек едет
-/// ([`crate::snow`]). Короткими дугами на пологом он ходит всего градусов на пятнадцать туда-сюда, сглаженных — на пять. Числа
-/// — по живому спуску на доске и записям 105 чужих, `phone/tools/slopes.py`.
-pub const BY_YAW: Sight = Sight { enter: 6.0, leave: 2.7, smooth_s: 0.5, whole: 5.0 };
+pub const BY_EDGE: Sight = Sight { enter: 15.0, leave: 7.0, smooth_s: 0.12, whole: 0.0, again_s: 0.0, least_s: 0.45 };
+/// По всему телу: датчик один, например телефон в кармане, и точно известно, что человек едет ([`crate::snow`]). Число — поворот, °/с,
+/// и наклон в него, °, взятый [`LEAN`] раза: короткими дугами на пологом таз поворачивает градусов на пятнадцать в секунду, а заваливается
+/// на все тридцать. Числа — по двум живым спускам на доске, 115 и 300 дуг, и записям 105 чужих, `phone/tools/slopes.py`.
+pub const BY_BODY: Sight = Sight { enter: 10.0, leave: 4.0, smooth_s: 0.5, whole: 8.0, again_s: 1.0, least_s: 0.6 };
 /// То же, когда едет он или идёт — неизвестно: плечи на ходу качаются и быстрее, но далеко не уходят. Поворот — от
 /// пятнадцати градусов.
-pub const BY_YAW_BLIND: Sight = Sight { enter: 14.0, leave: 6.0, smooth_s: 0.5, whole: 15.0 };
-/// Короче — не поворот, а рывок, с.
-const SHORTEST_S: f32 = 0.45;
+pub const BY_BODY_BLIND: Sight =
+    Sight { enter: 14.0, leave: 6.0, smooth_s: 0.45, whole: 15.0, again_s: 1.0, least_s: 0.45 };
+/// Сколько стоит наклон против поворота, 1/с.
+pub const LEAN: f32 = 1.5;
 
 /// Находит повороты; число влево — с плюсом.
 #[derive(Clone, Copy, Debug)]
@@ -64,7 +69,8 @@ pub struct Turns {
     rise: Option<(Side, i64)>,
     /// Сколько набралось с тех пор.
     whole: f32,
-    going: Option<Turn>,
+    /// Нынешний поворот и сколько набралось за него.
+    going: Option<(Turn, f32)>,
 }
 
 impl Turns {
@@ -75,37 +81,41 @@ impl Turns {
     pub fn next(&mut self, at_us: i64, swing: f32, dt: f32) -> Now {
         let swing = self.smooth.next(swing, dt, self.sight.smooth_s);
         let (side, size) = if swing > 0.0 { (Side::Left, swing) } else { (Side::Right, -swing) };
-        let entered = size > self.sight.enter;
-        let gathered = self.whole;
-        let rise = self.rise.filter(|(rising, _)| *rising == side && size >= self.sight.leave);
-        self.whole = if rise.is_some() { gathered + size * dt } else { 0.0 };
-        self.rise = rise.or((size >= self.sight.leave).then_some((side, at_us)));
+        let (entered, lasts) = (size > self.sight.enter, size >= self.sight.leave);
+        let rise = self.rise.filter(|(rising, _)| *rising == side && lasts);
+        self.whole = if rise.is_some() { self.whole + size * dt } else { 0.0 };
+        self.rise = rise.or(lasts.then_some((side, at_us)));
         let from_us = self.rise.map_or(at_us, |(_, since)| since);
-        let begun = Turn { side, from_us, to_us: at_us, apex_us: at_us, most: size, rough: None };
-        match &mut self.going {
-            None if entered => {
+        let begun = (Turn { side, from_us, to_us: at_us, apex_us: at_us, most: size, rough: None }, self.whole);
+        let Some((turn, whole)) = &mut self.going else {
+            if entered {
                 self.going = Some(begun);
-                Now::Turning { deeper: true }
+                return Now::Turning { deeper: true };
             }
-            None => Now::Straight,
-            Some(turn) if turn.side != side || size < self.sight.leave => {
-                let done = Turn { to_us: at_us, ..*turn };
-                self.going = entered.then_some(begun);
-                if done.seconds() >= SHORTEST_S && gathered >= self.sight.whole {
-                    Now::Done(done)
-                } else if entered {
-                    Now::Turning { deeper: true }
-                } else {
-                    Now::Straight
-                }
+            return Now::Straight;
+        };
+        if turn.side == side && lasts {
+            turn.to_us = at_us;
+            *whole += size * dt;
+            let deeper = size > turn.most;
+            if deeper {
+                (turn.most, turn.apex_us) = (size, at_us);
             }
-            Some(turn) => {
-                let deeper = turn.side == side && size > turn.most;
-                if deeper {
-                    (turn.most, turn.apex_us) = (size, at_us);
-                }
-                Now::Turning { deeper }
-            }
+            return Now::Turning { deeper };
+        }
+        // ослаб; потянет ли дальше в ту же сторону, видно не сразу
+        let other = turn.side != side && lasts;
+        if !other && ((at_us - turn.to_us) as f32) < self.sight.again_s * 1e6 {
+            return Now::Turning { deeper: false };
+        }
+        let (done, gathered) = (*turn, *whole);
+        self.going = entered.then_some(begun);
+        if done.seconds() >= self.sight.least_s && gathered >= self.sight.whole {
+            Now::Done(done)
+        } else if entered {
+            Now::Turning { deeper: true }
+        } else {
+            Now::Straight
         }
     }
 }
@@ -202,16 +212,16 @@ mod tests {
     #[test]
     fn a_straight_run_has_no_turns() {
         assert_eq!(ride(BY_EDGE, |t| 9.0 * libm::sinf(t * 3.0), 20.0).1, 0);
-        assert_eq!(ride(BY_YAW, |t| 60.0 * libm::sinf(t * 40.0), 20.0).1, 0); // тряска
+        assert_eq!(ride(BY_BODY, |t| 60.0 * libm::sinf(t * 40.0), 20.0).1, 0); // тряска
         let shoulders = |t: f32, wide: f32| wide * (t / 4.0).min(1.0) * libm::sinf(t * 5.0);
-        assert_eq!(ride(BY_YAW, |t| shoulders(t, 30.0), 20.0).1, 0); // плечи качаются по 12°
-        assert_eq!(ride(BY_YAW_BLIND, |t| shoulders(t, 60.0), 20.0).1, 0); // и по 24°, если идёт
+        assert_eq!(ride(BY_BODY, |t| shoulders(t, 30.0), 20.0).1, 0); // плечи качаются по 12°
+        assert_eq!(ride(BY_BODY_BLIND, |t| shoulders(t, 60.0), 20.0).1, 0); // и по 24°, если идёт
     }
 
     #[test]
     fn a_gentle_arc_is_still_a_turn() {
-        for sight in [BY_YAW, BY_YAW_BLIND] {
-            assert_eq!(ride(sight, |t| 18.0 * libm::sinf(t * core::f32::consts::PI / 3.0), 18.5).1, 6);
+        for sight in [BY_BODY, BY_BODY_BLIND] {
+            assert_eq!(ride(sight, |t| 18.0 * libm::sinf(t * core::f32::consts::PI / 3.0), 19.2).1, 6);
         }
     }
 
@@ -219,8 +229,21 @@ mod tests {
     fn quick_little_turns_are_turns_too() {
         // курс ходит на 16° туда-сюда, дуга 1,25 с
         let yaw = |t: f32| 20.0 * libm::sinf(t * core::f32::consts::PI / 1.25);
-        assert!(ride(BY_YAW, yaw, 25.2).1 >= 19);
-        assert_eq!(ride(BY_YAW_BLIND, yaw, 25.2).1, 0);
+        assert!(ride(BY_BODY, yaw, 25.2).1 >= 19);
+        assert_eq!(ride(BY_BODY_BLIND, yaw, 25.2).1, 0);
+    }
+
+    #[test]
+    fn a_turn_that_faded_and_went_on_is_one() {
+        // плугом: дуга в четыре с половиной секунды, посередине отпустил на полсекунды
+        let arc = |t: f32| match t {
+            _ if t > 4.5 => -30.0,
+            _ if (2.0..2.5).contains(&t) => 0.0,
+            _ => 30.0,
+        };
+        let (found, count) = ride(BY_BODY, arc, 6.0);
+        assert_eq!(count, 1);
+        assert!((found[0].unwrap().seconds() - 4.6).abs() < 0.3, "{found:?}");
     }
 
     #[test]
