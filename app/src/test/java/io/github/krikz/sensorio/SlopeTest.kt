@@ -22,7 +22,7 @@ class SlopeTest {
         val slope = track().between(55_000_000, 265_000_000)!!
         assertEquals(400f, slope.drop, 1f)
         assertEquals(2000f, slope.metres, 5f)
-        assertEquals("400 м вниз · путь 2,0 км · до 36 км/ч", slope.told())
+        assertEquals("Путь 2,0 км, до 36 км/ч", slope.told())
         assertTrue("${slope.spots.size}", slope.spots.size in 100..242)
         assertEquals(55_000_000, slope.spots.first().atUs)
         assertEquals(265_000_000, slope.spots.last().atUs)
@@ -33,7 +33,7 @@ class SlopeTest {
         assertNull(track().between(0, 50_000_000)) // стоял
         assertNull(track().between(2_000_000_000, 3_000_000_000))
         val silent = Track().apply { repeat(99) { passed(it * 1_000_000L, 43 + it * 1e-4, 40.0, 2000f - it, 5f, Float.NaN) } }
-        assertEquals("98 м вниз · путь 1,1 км", silent.between(0, 99_000_000)!!.told()) // скорости телефон не знает
+        assertEquals("Путь 1,1 км", silent.between(0, 99_000_000)!!.told()) // скорости телефон не знает
         val lost = Track().apply { repeat(99) { passed(it * 1_000_000L, 43 + it * 1e-4, 40.0, Float.NaN, 5f, 9f) } }
         assertNull(lost.between(0, 99_000_000)) // спутники не говорят высоты
     }

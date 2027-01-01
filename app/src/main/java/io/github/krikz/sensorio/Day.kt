@@ -2,14 +2,22 @@ package io.github.krikz.sensorio
 
 import java.time.LocalDate
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Спуск — или его кусок до остановки: когда начался и кончился, мс от 1970 года, и сколько в нём поворотов. Видели его спутники — ещё и на
- * сколько метров вниз и как быстро, км/ч; не видели — нули.
+ * каких высотах, м, и как быстро, км/ч.
  */
-data class Descent(val fromMs: Long, val toMs: Long, val turns: Int, val drop: Int = 0, val fastest: Int = 0) {
+data class Descent(val fromMs: Long, val toMs: Long, val turns: Int, val high: IntRange = IntRange.EMPTY, val fastest: Int = 0) {
+    /** На сколько метров вниз; не видели — ноль. */
+    val drop: Int get() = if (high.isEmpty()) 0 else high.last - high.first
+
     /** Поехал дальше: [next] — следующий кусок. */
-    fun and(next: Descent) = Descent(fromMs, next.toMs, turns + next.turns, drop + next.drop, max(fastest, next.fastest))
+    fun and(next: Descent): Descent {
+        val both = if (high.isEmpty()) next.high else if (next.high.isEmpty()) high else
+            min(high.first, next.high.first)..max(high.last, next.high.last)
+        return Descent(fromMs, next.toMs, turns + next.turns, both, max(fastest, next.fastest))
+    }
 }
 
 /**
@@ -38,7 +46,8 @@ data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), v
 
     /** Одной строкой, чтобы сохранить. */
     fun saved(): String =
-        (listOf("$date $open") + descents.map { "${it.fromMs} ${it.toMs} ${it.turns} ${it.drop} ${it.fastest}" }).joinToString("\n")
+        (listOf("$date $open") + descents.map { "${it.fromMs} ${it.toMs} ${it.turns} ${it.high.first} ${it.high.last} ${it.fastest}" })
+            .joinToString("\n")
 
     companion object {
         /** Не ехал столько — был на подъёмнике, мс: `LIFT_US` в ядре. */
@@ -48,8 +57,8 @@ data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), v
         fun read(saved: String?, today: LocalDate): Day = runCatching {
             val rows = saved.orEmpty().lines().map { it.split(" ") }
             val descents = rows.drop(1).map { row ->
-                fun later(at: Int) = row.getOrElse(at) { "0" }.toInt() // прежние версии писали только повороты
-                Descent(row[0].toLong(), row[1].toLong(), row[2].toInt(), later(3), later(4))
+                val (low, top, fastest) = row.drop(3).map { it.toInt() }.ifEmpty { listOf(1, 0, 0) } // прежние версии писали только повороты
+                Descent(row[0].toLong(), row[1].toLong(), row[2].toInt(), low..top, fastest)
             }
             Day(LocalDate.parse(rows[0][0]), descents, rows[0][1].toBoolean()).on(today)
         }.getOrDefault(Day(today))

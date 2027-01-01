@@ -50,7 +50,9 @@ data class Seen(val x: Float, val y: Float, val floor: Float, val deep: Float)
 
 /** Спуск, каким его видели спутники. */
 class Slope(whole: List<Spot>) {
-    val drop = whole.maxOf { it.high } - whole.minOf { it.high }
+    val top = whole.maxOf { it.high }
+    val low = whole.minOf { it.high }
+    val drop = top - low
     val metres = whole.zipWithNext { one, next -> one.to(next) }.sum()
     val fastest = whole.maxOf { it.speed }
 
@@ -60,7 +62,6 @@ class Slope(whole: List<Spot>) {
         if (last() !== whole.last()) add(whole.last())
     }.toList()
 
-    private val low = spots.minOf { it.high }
     private val east = (spots.minOf { it.east } + spots.maxOf { it.east }) / 2
     private val north = (spots.minOf { it.north } + spots.maxOf { it.north }) / 2
     private val radius = max(1f, spots.maxOf { hypot(it.east - east, it.north - north) })
@@ -85,11 +86,8 @@ class Slope(whole: List<Spot>) {
         }
     }
 
-    /** «570 м вниз · путь 3,4 км · до 57 км/ч»; скорости телефон не знает — без неё. */
-    fun told(): String {
-        val speed = if (fastest < 1) "" else " · до ${(fastest * 3.6f).toInt()} км/ч"
-        return "${drop.toInt()} м вниз · путь ${way(metres)}$speed"
-    }
+    /** «Путь 3,4 км, до 57 км/ч»; скорости телефон не знает — без неё. На сколько метров вниз — скажут слова итога. */
+    fun told(): String = "Путь ${way(metres)}" + if (fastest < 1) "" else ", до ${(fastest * 3.6f).toInt()} км/ч"
 
     private companion object {
         const val DRAWN = 240

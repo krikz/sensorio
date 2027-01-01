@@ -147,8 +147,9 @@ pub struct Run {
     /// Сколько поворотов, в которых тело качалось, но не в поворот, — и сколько точно на ходу: видели спутники или слышно мягкий снег.
     pub astray: u16,
     pub seen: u16,
-    /// Насколько спустился, м; ни барометра, ни спутников — пусто.
-    pub drop_m: Option<f32>,
+    /// На какой высоте начал и на какой кончил, м; ни барометра, ни спутников — пусто.
+    pub from_m: Option<f32>,
+    pub to_m: Option<f32>,
     pub reps: u16,
     /// Глубину мерил телефон в кармане: не до параллели, а как в других приседаниях этого подхода.
     pub by_phone: bool,
@@ -217,7 +218,7 @@ impl Run {
         (self.swaps, self.astray, self.seen) =
             (self.swaps + next.swaps, self.astray + next.astray, self.seen + next.seen);
         self.chain = self.chain.max(next.chain);
-        self.drop_m = self.drop_m.zip(next.drop_m).map(|(one, other)| one + other).or(self.drop_m).or(next.drop_m);
+        (self.from_m, self.to_m) = (self.from_m.or(next.from_m), next.to_m.or(self.to_m));
         for ((seen, good), next) in self.kept.iter_mut().zip(next.kept) {
             (*seen, *good) = (*seen + next.0, *good + next.1);
         }
@@ -225,6 +226,11 @@ impl Run {
 
     pub fn turns(&self) -> u16 {
         self.left.count + self.right.count
+    }
+
+    /// Насколько спустился, м, — вместе с тем, что просто сполз между поворотами.
+    pub fn drop_m(&self) -> Option<f32> {
+        Some(self.from_m? - self.to_m?)
     }
 
     /// Это спуск, а не толчки ногой по ровному у подъёмника: едут то влево, то вправо. В трёх живых записях дуги чередуются в
@@ -367,10 +373,9 @@ pub struct Trainer {
     parts: u16,
     descents: u16,
     rode_us: i64,
-    /// Высота по барометру телефона и что видно со спутников — и с какой высоты начат спуск, м.
+    /// Высота по барометру телефона и что видно со спутников.
     height: Height,
     sky: Sky,
-    top_m: Option<f32>,
     /// Ниже этого он за спуск не был, м.
     low_m: Option<f32>,
     /// Кто говорит за всё тело и насколько оно завалилось в поворот; когда это было видно последний раз.
@@ -433,7 +438,6 @@ impl Trainer {
             rode_us: i64::MIN / 2,
             height: Height::default(),
             sky: Sky::default(),
-            top_m: None,
             low_m: None,
             middle: None,
             sway: Sway::default(),
@@ -955,7 +959,7 @@ impl Trainer {
     }
 
     /// Был поворот: в счёт, на экран и тренеру.
-    fn turned(&mut self, at_us: i64, (turn, mut marks, top_m): Waits, tell: &mut dyn FnMut(Event)) {
+    fn turned(&mut self, at_us: i64, (turn, mut marks, from_m): Waits, tell: &mut dyn FnMut(Event)) {
         let other = self.last.filter(|last| last.side != turn.side);
         let linked = other.filter(|last| turn.from_us - last.to_us < LINKED_US);
         // по мягкому снегу едет тихо, не заваливаясь: дуга есть, а судить о ней не по чему
@@ -969,7 +973,7 @@ impl Trainer {
         marks[Mark::LeanShare as usize] = leans.map(|(now, last)| 100.0 * now / last);
         (self.last, self.rode_us) = (Some(turn), at_us);
         if self.run.turns() == 0 {
-            self.top_m = top_m;
+            self.run.from_m = from_m;
         }
         self.run.swaps += u16::from(other.is_some());
         let seen = self.sky.slides(at_us) == Some(Slides::Yes) && !self.snow.hums(at_us);
@@ -981,7 +985,7 @@ impl Trainer {
         *angle = angle.map(|angle| if turn.side == self.front { -angle } else { angle }); // к носкам — плюс, а нужно — в поворот
         self.run.add(&turn, [rough, lean, edge, *angle]);
         self.judge(marks[Mark::Lean as usize].filter(|lean| *lean <= 0.0).map(|_| turn.tilt));
-        self.run.drop_m = self.top_m.zip(self.high().now()).map(|(top, now)| top - now);
+        self.run.to_m = self.high().now().or(self.run.to_m);
         tell(Event::Turn(turn, marks));
         let side = match (self.sport, turn.side == self.front, turn.side) {
             (Sport::Board, true, _) => When::Heel,

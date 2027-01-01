@@ -182,7 +182,7 @@ fn tidy(metres: f32) -> u32 {
 fn turned(run: &Run) -> String {
     let count = u32::from(run.turns());
     let mut said = format!("{} {}", in_words(count), counted(count, "поворот", "поворота", "поворотов"));
-    if let Some(metres) = run.drop_m.map(tidy).filter(|metres| *metres > 1) {
+    if let Some(metres) = run.drop_m().map(tidy).filter(|metres| *metres > 1) {
         said += &format!(", вниз на {metres} {}", counted(metres, "метр", "метра", "метров"));
     }
     said
@@ -396,7 +396,8 @@ mod tests {
              Над чем работать: колени на пятках — вышло 2 из 7."
         );
         assert_eq!([tidy(-3.0), tidy(61.2), tidy(99.6), tidy(588.0)], [0, 61, 100, 590]);
-        let brief = Run { from_us: 0, to_us: 20_000_000, drop_m: Some(61.2), ..Run::default() };
+        let (from_m, to_m) = (Some(1261.2), Some(1200.0));
+        let brief = Run { from_us: 0, to_us: 20_000_000, from_m, to_m, ..Run::default() };
         let told = [1, 20, 21].map(|number| descended(number, &brief, Sport::Board, Side::Left));
         assert_eq!(
             told,

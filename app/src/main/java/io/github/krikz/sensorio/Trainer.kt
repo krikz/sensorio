@@ -70,9 +70,10 @@ class Trainer(private val context: Context) {
             fun us(ms: Long) = nowUs() - (System.currentTimeMillis() - ms) * 1000
             val slope = track.between(us(one.fromMs), us(one.toMs))
             val number = screen.value.day.descents.indexOf(one) + 1
+            val say = "$number-й спуск: ${counted(one.turns, "поворот", "поворота", "поворотов")}, ${one.drop} м вниз"
             screen.update {
                 if (slope == null) it.copy(trouble = "Путь этого спуска не записан.") else
-                    it.copy(trouble = null, report = Report("$number-й спуск", emptyList(), slope))
+                    it.copy(trouble = null, report = Report(say, emptyList(), slope))
             }
         }
     }
@@ -523,8 +524,9 @@ class Trainer(private val context: Context) {
         val now = when {
             told.getString("is") == "run" && told.getBoolean("sure") -> {
                 val (from, to) = clock(told.getLong("from_us")) to clock(told.getLong("to_us"))
-                val (drop, fastest) = (slope?.drop ?: 0f) to (slope?.fastest ?: 0f) * 3.6f
-                day.rode(Descent(from, to, told.getInt("turns"), drop.toInt(), fastest.toInt()), LocalDate.now())
+                val high = slope?.run { low.toInt()..top.toInt() } ?: IntRange.EMPTY
+                val fastest = ((slope?.fastest ?: 0f) * 3.6f).toInt()
+                day.rode(Descent(from, to, told.getInt("turns"), high, fastest), LocalDate.now())
             }
             told.getString("is") == "descent" && !stopped -> day.lifted()
             else -> return
