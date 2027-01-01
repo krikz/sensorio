@@ -24,12 +24,12 @@ const CALM: i64 = 8;
 /// О смене канта [`crate::turns`] узнаёт на столько позже: он сглаживает. Дальше стольких двадцатых от этого места её не ищем.
 const HEARD: i64 = 7;
 const NEAR: i64 = 16;
-/// Две смены канта — соседние, если между ними столько двадцатых; половина дуги — не меньше и не больше стольких.
+/// Дуга — это столько двадцатых от смены канта до смены; половина её — не меньше и не больше стольких.
 const APART: core::ops::RangeInclusive<i64> = 14..=100;
 const HALF: (i64, i64) = (10, 26);
-/// Доска ложится плоско обычно на столько двадцатых позже, чем тело начало поворачивать, — и не раньше и не позже стольких.
-const FLAT: f32 = 5.0;
-const FLATS: core::ops::Range<i64> = -10..18;
+/// Доска ложится плоско не раньше и не позже, чем через столько двадцатых после того, как тело начало поворачивать: обычно — через четверть
+/// секунды.
+const FLATS: core::ops::Range<i64> = -4..14;
 /// Первые дуги ядро ещё присматривается, куда клонится телефон, и колено врёт вдвое: о нём молчим.
 const FIRST: u8 = 5;
 /// Путь меняет сторону позже тела, но не больше чем на столько двадцатых.
@@ -38,19 +38,21 @@ const LATEST: i64 = 10;
 const SKY_LATE_US: i64 = 400_000;
 const SKY_HELD_US: i64 = 2_500_000;
 const SPEEDS: usize = 16;
-/// Медленнее не едут, а ползут: угол пути по толчку уже не посчитать, м/с.
+/// Медленнее не едут, а ползут: угол пути по толчку уже не посчитать, м/с. Повернул меньше — едет прямо, рад.
 const CRAWL: f32 = 1.0;
+const STRAIGHT: f32 = 0.05;
 /// От снега до телефона, м.
 const HIP_M: f32 = 0.7;
 
-/// Каким вышел поворот. Чего не видно — пусто: без спутников — пути, без соседней дуги — колена.
+/// Каким вышел поворот. Чего не видно — пусто: без спутников — пути, без новой дуги следом — ничего.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Kind {
-    /// На сколько градусов повернулось тело и на сколько — путь доски.
+    /// На сколько градусов повернулось тело и на сколько — путь доски. И какой ширины вышла дуга, м: режет доска только по своему вырезу.
     pub body: Option<f32>,
     pub path: Option<f32>,
-    /// Насколько колено на смене канта согнуто больше, чем в дугах вокруг, °: присел — плюс, встал — минус. По двум соседним сменам, и одна
-    /// пара врёт градусов на семь: судить — по нескольким.
+    pub radius: Option<f32>,
+    /// Насколько колено на смене канта согнуто больше, чем в дугах, °: присел — плюс, встал — минус. По двум сменам — на входе и на выходе, — и
+    /// одна пара врёт градусов на девять: судить — по нескольким.
     pub bend: Option<f32>,
     /// На сколько секунд позже, чем начало поворачивать тело, доска легла плоско — и дальше на новый кант.
     pub late: Option<f32>,
@@ -75,14 +77,13 @@ pub struct Kinds {
     /// Скорость со спутников, м/с, и когда она пришла.
     speeds: [(i64, f32); SPEEDS],
     heard: usize,
-    /// Прошлая смена канта: в какую сторону и в какую двадцатую. И сколько дуг уже видели с тех пор, как поехал.
-    before: Option<(Side, i64)>,
+    /// Сколько дуг уже видели с тех пор, как поехал.
     arcs: u8,
 }
 
 impl Default for Kinds {
     fn default() -> Self {
-        Kinds { ticks: [SILENT; TICKS], pushed: -1, speeds: [(0, 0.0); SPEEDS], heard: 0, before: None, arcs: 0 }
+        Kinds { ticks: [SILENT; TICKS], pushed: -1, speeds: [(0, 0.0); SPEEDS], heard: 0, arcs: 0 }
     }
 }
 
@@ -104,7 +105,7 @@ impl Kinds {
 
     /// Человек не едет: куда клонится телефон, [`crate::sway`] узнает заново.
     pub fn forget(&mut self) {
-        (self.before, self.arcs) = (None, 0);
+        self.arcs = 0;
     }
 
     /// Скорость со спутников, м/с.
@@ -128,21 +129,21 @@ impl Kinds {
 
     /// Поворот кончился: в какую он был сторону и когда, по [`crate::turns`]. `heels` — с какой стороны пятки; у лыж их нет, и колена не видно.
     pub fn arc(&mut self, side: Side, from_us: i64, to_us: i64, heels: Option<Side>) -> Kind {
-        let (entry, exit) = (self.change(from_us, side), self.change(to_us, side.other()));
-        let before = core::mem::replace(&mut self.before, entry.map(|entry| (side, entry)));
-        let linked = before.filter(|(last, _)| *last != side).map(|(_, at)| at).zip(entry);
-        let linked = linked.filter(|(last, entry)| APART.contains(&(entry - last)));
+        let whole = self.change(from_us, side).zip(self.change(to_us, side.other()));
+        let whole = whole.filter(|(entry, exit)| APART.contains(&(exit - entry)));
         self.arcs = self.arcs.saturating_add(1);
-        let linked = linked.filter(|_| self.arcs > FIRST);
-        let (bend, late) = linked.and_then(|(last, entry)| self.bend(last, entry)).unzip();
-        let whole = entry.zip(exit).filter(|(entry, exit)| exit > entry);
+        // выход из дуги — это смена канта, которую он только что сделал
+        let knee = whole.filter(|_| self.arcs > FIRST).and_then(|(entry, exit)| self.bend(entry, exit));
+        let (bend, late) = knee.unzip();
         let sign = if side == Side::Left { 1.0 } else { -1.0 };
         let body = whole.and_then(|(entry, exit)| {
             (entry..exit).try_fold(0.0, |sum, number| Some(sum + sign * self.tick(number)?.yaw))
         });
+        let (path, radius) = whole.and_then(|(entry, exit)| self.path(entry, exit)).unzip();
         Kind {
             body,
-            path: whole.and_then(|(entry, exit)| self.path(entry, exit)),
+            path,
+            radius,
             bend: heels.and_then(|heels| Some(if heels == Side::Left { bend? } else { -bend? })),
             late,
         }
@@ -174,26 +175,16 @@ impl Kinds {
         Some((of(number - 1)? + 2.0 * of(number)? + of(number + 1)?) / 4.0)
     }
 
-    /// Две соседние смены канта: насколько колено на них согнуто больше, чем в дугах вокруг, °, и на сколько секунд позже поворота тела доска
-    /// легла плоско. Плоская она там, где бедро на обеих сменах наклонено одинаково.
+    /// Две соседние смены канта: насколько колено на них согнуто больше, чем посреди дуг перед ними, °, и на сколько секунд позже поворота тела
+    /// доска легла плоско. Плоская она там, где бедро на обеих сменах наклонено одинаково. Дуги перед двумя сменами — те же, что после: одна на
+    /// пятках, одна на носках, — а ждать того, что после, незачем.
     fn bend(&self, one: i64, other: i64) -> Option<(f32, f32)> {
-        let gap = |step: i64| Some(self.lean(one + step)? - self.lean(other + step)?);
-        let crosses = |step: i64| {
-            let (now, next) = (gap(step)?, gap(step + 1)?);
-            (now * next <= 0.0 && now != next).then(|| step as f32 + now / (now - next))
-        };
-        let flat = FLATS.filter_map(crosses).min_by(|a, b| (a - FLAT).abs().total_cmp(&(b - FLAT).abs()))?;
         // завал на двух сменах — в разные стороны, и в сумме его нет
-        let knee = |step: f32| {
-            let whole = libm::floorf(step);
-            let at = |number: i64| {
-                let (now, next) = (self.lean(number + whole as i64)?, self.lean(number + whole as i64 + 1)?);
-                Some(now + (next - now) * (step - whole))
-            };
-            Some((at(one)? + at(other)?) / 2.0)
-        };
-        let half = ((other - one) / 2).clamp(HALF.0, HALF.1) as f32;
-        Some((knee(flat)? - (knee(flat - half)? + knee(flat + half)?) / 2.0, flat * TICK_S))
+        let knee = |step: i64| Some((self.lean(one + step)? + self.lean(other + step)?) / 2.0);
+        let gap = |step: i64| Some((self.lean(one + step)? - self.lean(other + step)?).abs());
+        let (_, flat) = FLATS.filter_map(|step| Some((gap(step)?, step))).min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let half = ((other - one) / 2).clamp(HALF.0, HALF.1);
+        Some((knee(flat)? - knee(flat - half)?, flat as f32 * TICK_S))
     }
 
     /// Как быстро бедро переваливает через доску, рад/с: полсекунды вокруг смены канта, сколько из них уже видно.
@@ -204,8 +195,8 @@ impl Kinds {
         (count >= 4).then(|| radians(sum / count as f32 / TICK_S))
     }
 
-    /// На сколько градусов доска повернула свой путь между двумя сменами канта.
-    fn path(&self, entry: i64, exit: i64) -> Option<f32> {
+    /// На сколько градусов доска повернула свой путь между двумя сменами канта и какой ширины вышла дуга, м.
+    fn path(&self, entry: i64, exit: i64) -> Option<(f32, f32)> {
         // толчок за дугу считаем там, где он больше всего: путь меняет сторону чуть позже тела
         let gain = |later: i64| {
             let sum = (entry + later..exit + later).try_fold([0.0; 2], |[x, y], number| {
@@ -220,7 +211,9 @@ impl Kinds {
         let gained = gained + HIP_M * (rolls + self.rolls(exit + later).unwrap_or(rolls));
         let (before, after) = (self.speed(entry + later)?, self.speed(exit + later)?);
         let sine = (gained * gained - (after - before) * (after - before)) / (4.0 * before * after);
-        Some(degrees(2.0 * libm::asinf(libm::sqrtf(sine.clamp(0.0, 1.0)))))
+        let turned = 2.0 * libm::asinf(libm::sqrtf(sine.clamp(0.0, 1.0)));
+        let passed = (before + after) / 2.0 * (exit - entry) as f32 * TICK_S;
+        Some((degrees(turned), passed / turned.max(STRAIGHT)))
     }
 
     /// Скорость в эту двадцатую, м/с, — с поправкой на то, что спутники опаздывают.
@@ -271,7 +264,7 @@ mod tests {
             [along[0] - across * libm::sinf(way(t)), along[1] + across * libm::cosf(way(t))]
         };
         let knee = |t: f32| 45.0 - work / 2.0 * libm::cosf(2.0 * phase(t));
-        let (mut kinds, mut sum, mut count) = (Kinds::default(), [0.0; 4], [0.0_f32; 4]);
+        let (mut kinds, mut sum, mut count) = (Kinds::default(), [0.0; 5], [0.0_f32; 5]);
         for step in 0..3400 {
             let (at_us, t) = (i64::from(step) * 10_000, step as f32 / 100.0);
             let (now, next) = (speed(t), speed(t + 0.01));
@@ -293,7 +286,8 @@ mod tests {
                 let side = if arc % 2 == 0 { Side::Right } else { Side::Left };
                 let kind = kinds.arc(side, heard(arc as f32 - 2.0), heard(arc as f32 - 1.0), Some(Side::Left));
                 if t > 16.0 {
-                    for (at, value) in [kind.body, kind.path, kind.bend, kind.late].into_iter().enumerate() {
+                    let numbers = [kind.body, kind.path, kind.bend, kind.late, kind.radius];
+                    for (at, value) in numbers.into_iter().enumerate() {
                         if let Some(value) = value {
                             (sum[at], count[at]) = (sum[at] + value, count[at] + 1.0);
                         }
@@ -302,7 +296,7 @@ mod tests {
             }
         }
         let mean = |at: usize| (count[at] > 5.0).then(|| sum[at] / count[at]);
-        Kind { body: mean(0), path: mean(1), bend: mean(2), late: mean(3) }
+        Kind { body: mean(0), path: mean(1), bend: mean(2), late: mean(3), radius: mean(4) }
     }
 
     fn near(value: Option<f32>, wanted: f32, by: f32) -> bool {
@@ -314,6 +308,7 @@ mod tests {
         for (extra, body) in [(0.0, 40.0), (0.5, 60.0), (1.5, 100.0)] {
             let kind = rode(extra, 0.0, true);
             assert!(near(kind.body, body, 2.0) && near(kind.path, 40.0, 3.0), "{extra}: {kind:?}");
+            assert!(near(kind.radius, SPEED * LASTS / radians(40.0), 1.5), "{extra}: {kind:?}");
         }
     }
 
