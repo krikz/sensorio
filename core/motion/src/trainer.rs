@@ -123,8 +123,8 @@ pub enum Event {
     Jump(f32, bool),
     /// Отрезок кончился: человек остановился или давно едет прямо.
     Run(Run),
-    /// Спуск кончился: человек давно не едет — он на подъёмнике. Который по счёту и все отрезки вместе.
-    Descent(u16, Run),
+    /// Спуск кончился: человек давно не едет — он на подъёмнике. Который по счёту, все отрезки вместе — и прошлый, чтобы сравнить.
+    Descent(u16, Run, Option<Run>),
     /// Примерка этого датчика не вышла; остальные ждут.
     Misfit(Place, Misfit),
     /// Примерка кончилась, можно ехать — без этих: их не слышно или так и не поняли.
@@ -378,7 +378,8 @@ pub struct Trainer {
     last: Option<Turn>,
     chain: u16,
     run: Run,
-    /// Отрезки нынешнего спуска вместе, сколько их, который это спуск и когда человек ехал последний раз.
+    /// Отрезки нынешнего спуска вместе, сколько их, который это спуск и когда человек ехал последний раз. И прошлый спуск.
+    past: Option<Run>,
     whole: Run,
     parts: u16,
     descents: u16,
@@ -446,6 +447,7 @@ impl Trainer {
             last: None,
             chain: 0,
             run: Run::default(),
+            past: None,
             whole: Run::default(),
             parts: 0,
             descents: 0,
@@ -563,7 +565,7 @@ impl Trainer {
         self.expect(worn);
         self.turns = None;
         (self.reps, self.lowest, self.halves) = (Reps::default(), [0.0; 2], 0);
-        (self.whole, self.parts, self.descents) = (Run::default(), 0, 0);
+        (self.past, self.whole, self.parts, self.descents) = (None, Run::default(), 0, 0);
         (self.last, self.run, self.coach) = (None, Run::default(), self.fresh());
         (self.flew, self.record_s) = (None, 0.0);
         if self.by_phone() {
@@ -601,13 +603,13 @@ impl Trainer {
         self.descents = descents;
     }
 
-    /// Нынешний спуск вместе с начатым отрезком: который он и всё вместе. Ни разу не останавливался — `None`.
-    pub fn descent(&self) -> Option<(u16, Run)> {
+    /// Нынешний спуск вместе с начатым отрезком: который он, всё вместе и прошлый. Ни разу не останавливался — `None`.
+    pub fn descent(&self) -> Option<(u16, Run, Option<Run>)> {
         let mut whole = self.whole;
         if self.descends() {
             whole.join(&self.summary());
         }
-        (self.parts > 0).then_some((self.descents + 1, whole))
+        (self.parts > 0).then_some((self.descents + 1, whole, self.past))
     }
 
     /// Как сидят датчики: сохранить и вернуть завтра, если их не снимали.
@@ -1090,7 +1092,8 @@ impl Trainer {
         let climbed = rises && self.low_m.zip(now_m).is_some_and(|(low, now)| now - low > LIFT_M);
         if climbed || at_us - self.rode_us >= LIFT_US {
             self.descents += 1;
-            tell(Event::Descent(self.descents, core::mem::take(&mut self.whole)));
+            let whole = core::mem::take(&mut self.whole);
+            tell(Event::Descent(self.descents, whole, self.past.replace(whole)));
             (self.parts, self.coach) = (0, self.fresh());
         }
     }

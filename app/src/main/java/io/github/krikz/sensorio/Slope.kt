@@ -2,6 +2,7 @@ package io.github.krikz.sensorio
 
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -17,6 +18,7 @@ data class Spot(val atUs: Long, val east: Float, val north: Float, val high: Flo
 /** Путь за день, раз в секунду. Спуск из него вырезают по времени. */
 class Track {
     private val spots = ArrayDeque<Spot>()
+    private val jumps = mutableListOf<Long>()
     private var home: Pair<Double, Double>? = null
 
     /** Место со спутников; высоту, которой сам телефон не верит, не берём. */
@@ -29,10 +31,15 @@ class Track {
         spots.addLast(Spot(atUs, east.toFloat(), north.toFloat(), high, if (speed.isNaN()) 0f else speed))
     }
 
+    /** Здесь он приземлился. */
+    fun jumped(atUs: Long) {
+        jumps += atUs
+    }
+
     /** Кусок пути между этими временами; уместился на пятачке — смотреть не на что. */
     fun between(fromUs: Long, toUs: Long): Slope? {
         val piece = spots.filter { it.atUs in fromUs..toUs }
-        return if (piece.size < 3) null else Slope(piece).takeIf { it.metres > LEAST_M }
+        return if (piece.size < 3) null else Slope(piece, jumps.filter { it in fromUs..toUs }).takeIf { it.metres > LEAST_M }
     }
 
     private companion object {
@@ -49,7 +56,7 @@ class Track {
 data class Seen(val x: Float, val y: Float, val floor: Float, val deep: Float)
 
 /** Спуск, каким его видели спутники. */
-class Slope(whole: List<Spot>) {
+class Slope(whole: List<Spot>, landed: List<Long> = emptyList()) {
     val top = whole.maxOf { it.high }
     val low = whole.minOf { it.high }
     val drop = top - low
@@ -61,6 +68,9 @@ class Slope(whole: List<Spot>) {
         whole.forEach { if (last().to(it) >= metres / DRAWN) add(it) }
         if (last() !== whole.last()) add(whole.last())
     }.toList()
+
+    /** Какие из них — прыжки. */
+    val jumps = landed.map { at -> spots.indices.minBy { abs(spots[it].atUs - at) } }
 
     private val east = (spots.minOf { it.east } + spots.maxOf { it.east }) / 2
     private val north = (spots.minOf { it.north } + spots.maxOf { it.north }) / 2
@@ -87,7 +97,10 @@ class Slope(whole: List<Spot>) {
     }
 
     /** «Путь 3,4 км, до 57 км/ч»; скорости телефон не знает — без неё. На сколько метров вниз — скажут слова итога. */
-    fun told(): String = "Путь ${way(metres)}" + if (fastest < 1) "" else ", до ${(fastest * 3.6f).toInt()} км/ч"
+    fun told(): String {
+        val speed = if (fastest < 1) "" else ", до ${(fastest * 3.6f).toInt()} км/ч"
+        return "Путь ${way(metres)}$speed${if (jumps.isEmpty()) "" else "; флажок — прыжок"}"
+    }
 
     private companion object {
         const val DRAWN = 240

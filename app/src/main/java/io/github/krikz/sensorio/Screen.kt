@@ -226,7 +226,7 @@ private fun Summary(report: Report) {
     }
 }
 
-/** Спуск в объёме: занавес от следа до низа, цвет — скорость, белая точка — старт. Провёл пальцем вбок — повернул. */
+/** Спуск в объёме: занавес от следа до низа, цвет — скорость, белая точка — старт, флажок — прыжок. Провёл пальцем вбок — повернул. */
 @Composable
 private fun Relief(slope: Slope) {
     var turn by remember(slope) { mutableFloatStateOf(0f) }
@@ -252,6 +252,12 @@ private fun Relief(slope: Slope) {
             drawLine(tones[it], at(one.x, one.y), at(next.x, next.y), 4.dp.toPx(), StrokeCap.Round)
         }
         drawCircle(Snow, 6.dp.toPx(), at(seen.first().x, seen.first().y))
+        slope.jumps.forEach {
+            val foot = at(seen[it].x, seen[it].y)
+            val flag = foot - Offset(0f, 18.dp.toPx())
+            drawLine(Snow, foot, flag, 2.dp.toPx())
+            drawCircle(Sun, 5.dp.toPx(), flag)
+        }
     }
     Words(slope.told(), Mist, 16.sp)
 }
@@ -343,7 +349,7 @@ private fun Today(day: Day, look: (Descent) -> Unit) {
         day.descents.withIndex().reversed().forEach { (number, one) ->
             val began = Instant.ofEpochMilli(one.fromMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("H:mm"))
             val minutes = ((one.toMs - one.fromMs) / 60_000f).roundToInt().coerceAtLeast(1)
-            val seen = if (one.drop > 0) ", ${one.drop} м вниз, до ${one.fastest} км/ч" else ""
+            val seen = (if (one.drop > 0) ", ${one.drop} м вниз" else "") + if (one.fastest > 0) ", до ${one.fastest} км/ч" else ""
             val words = "${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}$seen"
             Words(words, Mist, 16.sp, Modifier.fillMaxWidth().clickable(role = Role.Button) { look(one) }.padding(vertical = 3.dp))
         }
