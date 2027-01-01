@@ -219,7 +219,7 @@ const SAME_US: i64 = 15_000_000;
 const LOOK: (u32, u32) = (3, 2);
 const LOOK_AT_ARCS: (u32, u32) = (4, 3);
 const GOOD: u32 = 2;
-/// Просить одно и то же — не больше.
+/// Просить одно и то же — не больше стольких раз за спуск, даже если между просьбами выходило: живой тренер не бубнит.
 const TRIES: u8 = 3;
 
 /// Как дела с одним правилом.
@@ -230,7 +230,6 @@ pub struct Tally {
     /// Последние разы, младший бит — последний; единица — плохо.
     past: u8,
     asked: u8,
-    left: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -289,7 +288,6 @@ impl Coach {
         if met {
             if tally.past & ((1 << GOOD) - 1) == 0 {
                 self.focus = None;
-                tally.asked = 0;
                 return Some(self.rules[place].praise);
             }
             return None;
@@ -298,7 +296,6 @@ impl Coach {
             return None;
         }
         if tally.asked >= TRIES {
-            tally.left = true;
             self.focus = None;
             return None;
         }
@@ -317,10 +314,10 @@ impl Coach {
             let arcs = matches!(self.rules[place].mark, Mark::Arc | Mark::Rough | Mark::LeanShare);
             let (look, bad) = if arcs { LOOK_AT_ARCS } else { LOOK };
             let seen = (tally.past & ((1 << look) - 1)).count_ones();
-            fresh[place] == Some(false) && !tally.left && seen >= bad
+            fresh[place] == Some(false) && tally.asked < TRIES && seen >= bad
         })?;
         self.focus = Some(place);
-        self.tallies[place].asked = 1;
+        self.tallies[place].asked += 1;
         self.asked_us = at_us;
         Some(self.rules[place].ask)
     }
@@ -386,6 +383,15 @@ mod tests {
         };
         assert!(times[1] - times[0] >= 4 && times[2] - times[1] >= 4, "{times:?}");
         // не чаще раза в 15 с
+    }
+
+    /// То выходит, то нет, весь спуск: попросил трижды, похвалил — и хватит.
+    #[test]
+    fn does_not_go_on_and_on() {
+        let said = ride(core::array::from_fn::<_, 60, _>(|number| if number / 5 % 2 == 0 { 20.0 } else { 50.0 }));
+        let asked = said.iter().flatten().filter(|words| **words == BOARD[0].ask).count();
+        assert_eq!(asked, usize::from(TRIES), "{said:?}");
+        assert!(said[40..].iter().all(Option::is_none), "{said:?}");
     }
 
     #[test]
