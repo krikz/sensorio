@@ -22,9 +22,10 @@ const LATE_US: i64 = 250_000;
 /// Дыра больше этой — датчика в этот момент не было, мкс.
 const GAP_US: i64 = 200_000;
 /// Столько датчика не слышно — о нём пора сказать, мкс. Откликнуться в первый раз — дольше: телефон зовёт их по одному. И
-/// дольше этого не ждём никого. Свой датчик телефон не теряет, но раз в три минуты может замолчать секунды на три.
+/// дольше этого не ждём никого. Свой датчик телефон не теряет, но заглушить его может и на полминуты (`app`, `Hush.kt`).
 const GONE_US: i64 = 3_000_000;
 const JOIN_US: i64 = 20_000_000;
+const OWN_US: i64 = 60_000_000;
 /// Приседания видны по бёдрам.
 const THIGHS: [Place; 2] = [Place::LeftThigh, Place::RightThigh];
 /// Поворотов помним: треть секунды — хватает и на опоздание, и на скорость поворота.
@@ -559,7 +560,7 @@ impl Trainer {
             let track = &mut self.tracks[place as usize];
             let (silent_us, patience_us) = match track.count {
                 0 => (now_us - waits_us, JOIN_US),
-                _ => (now_us - track.heard_us, if track.own { JOIN_US } else { GONE_US }),
+                _ => (now_us - track.heard_us, if track.own { OWN_US } else { GONE_US }),
             };
             let gone = silent_us > patience_us && (track.count > 0 || self.worn[place as usize]);
             track.lost = silent_us > JOIN_US;
@@ -800,9 +801,12 @@ impl Trainer {
             }
             Slides::Maybe => {}
             Slides::Yes => {
-                for (turn, marks) in core::mem::take(&mut self.early).into_iter().flatten() {
-                    self.turned(at_us, turn, marks, tell);
-                }
+                let early = core::mem::take(&mut self.early);
+                if slides.is_some() {
+                    for (turn, marks) in early.into_iter().flatten() {
+                        self.turned(at_us, turn, marks, tell);
+                    }
+                } // а телефон замолк совсем — ехал ли тогда, уже не узнать
             }
         }
         let Some(swing) = (if by_edge { self.edge() } else { self.body(at_us) }) else { return };

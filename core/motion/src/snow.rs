@@ -5,6 +5,9 @@
 //! круга, пешком в горку, подъёмник и спуск (`phone/tests/slope.rs`): ни одного лишнего спуска, а настоящие находятся, даже
 //! если тряску ослабить вдвое, как в нагрудном кармане. И по записям MotionSense: двадцать четыре человека с телефоном в
 //! кармане два часа шли и сорок пять минут бежали — и ни секунды не «ехали».
+//!
+//! Человек в сноубордических ботинках по лестнице и льду ступает медленно и неровно, и шаги себя не повторяют. Но и отдаются
+//! они реже, чем шуршит снег: раз шесть в секунду, а не десять.
 
 use crate::math::Smooth;
 
@@ -28,8 +31,13 @@ const PULL_US: i64 = 40_000;
 const STEPS: core::ops::RangeInclusive<usize> = 9..=38;
 const NO_STEPS: f32 = 0.4;
 const WALKS: f32 = 0.5;
-/// Телефон иногда замолкает на три секунды сам. Молчит дольше — едет ли, уже не знаем, мкс.
-const SILENT_US: i64 = 10_000_000;
+/// Сколько раз в секунду тяга поворачивает — росла и пошла вниз или наоборот, — в среднем за столько секунд. Реже — кусок ничего
+/// не прибавляет. Считаем по пятьдесят отсчётов в секунду, сколько бы телефон ни давал.
+const HISSES: f32 = 17.0;
+const HISS_S: f32 = 2.0;
+const HISS_US: i64 = 20_000;
+/// Телефон иногда замолкает сам: обычно на три секунды, но бывает и на двадцать. Молчит дольше — едет ли, уже не знаем, мкс.
+const SILENT_US: i64 = 30_000_000;
 
 /// Сито на 25 отсчётов в секунду, от 1,7 до 6 Гц: звенья Баттерворта — четвёртый порядок снизу, второй сверху; `b0 b1 b2 a1 a2`.
 const SIEVE: [[f32; 5]; 3] = [
@@ -88,6 +96,13 @@ pub struct Snow {
     heard_us: Option<i64>,
     calm: Smooth,
     shakes: Mean,
+    /// Тяга за прошлые двадцать миллисекунд, росла ли она, сколько раз за кусок повернула — и сколько это в секунду.
+    fine: Mean,
+    before: f32,
+    rises: bool,
+    flips: u32,
+    hiss: Smooth,
+    hisses: f32,
     pull: Mean,
     sieve: Sieve,
     /// Просеянная тяга: последние [`PULLS`] отсчётов.
@@ -103,6 +118,12 @@ impl Default for Snow {
             heard_us: None,
             calm: Smooth::default(),
             shakes: Mean::default(),
+            fine: Mean::default(),
+            before: 0.0,
+            rises: false,
+            flips: 0,
+            hiss: Smooth::default(),
+            hisses: 0.0,
             pull: Mean::default(),
             sieve: Sieve::default(),
             pulls: [0.0; PULLS],
@@ -120,7 +141,8 @@ impl Snow {
         self.heard_us = Some(at_us);
         if since_us > PIECE_US {
             // через дыру шагов не видно
-            (self.shakes, self.pull, self.pulled) = (Mean::default(), Mean::default(), 0);
+            (self.shakes, self.fine, self.pull) = Default::default();
+            (self.pulled, self.flips) = (0, 0);
         }
         let calm = self.calm.next(pull, since_us as f32 / 1e6, EASE_S);
         if let Some(pull) = self.pull.next(at_us, pull - 1.0, PULL_US) {
@@ -128,7 +150,13 @@ impl Snow {
             self.pulled += 1;
         }
         if let Some(square) = self.shakes.next(at_us, (pull - calm) * (pull - calm), PIECE_US) {
+            let piece_s = PIECE_US as f32 / 1e6;
+            self.hisses = self.hiss.next(core::mem::take(&mut self.flips) as f32 / piece_s, piece_s, HISS_S);
             self.judge(libm::sqrtf(square));
+        }
+        if let Some(pull) = self.fine.next(at_us, pull, HISS_US) {
+            let rises = pull > core::mem::replace(&mut self.before, pull);
+            self.flips += u32::from(core::mem::replace(&mut self.rises, rises) != rises);
         }
     }
 
@@ -136,7 +164,7 @@ impl Snow {
         let loud = ((shakes - HUSH) / (SNOW - HUSH)).min(1.0);
         let loud = if loud < 0.0 { AGAINST * loud } else { loud };
         self.score += match self.steps() {
-            Some(steps) if steps < NO_STEPS => loud,
+            Some(steps) if steps < NO_STEPS && self.hisses >= HISSES => loud,
             Some(steps) if steps >= WALKS => -AGAINST,
             _ => loud.min(0.0),
         };
@@ -219,7 +247,7 @@ mod tests {
         for step in (0..2000).chain(2335..2500) {
             snow.next(step * 10_000, 1.0 + hiss(step as f32 / 100.0));
         }
-        assert_eq!(snow.slides(25_000_000), Some(Slides::Yes));
-        assert_eq!(snow.slides(40_000_000), None);
+        assert_eq!(snow.slides(45_000_000), Some(Slides::Yes));
+        assert_eq!(snow.slides(60_000_000), None);
     }
 }
