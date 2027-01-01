@@ -14,6 +14,7 @@ use sensorio_motion::coach::Sport;
 use sensorio_motion::fusion::Fusion;
 use sensorio_motion::math::{Quat, Vec3};
 use sensorio_motion::packet::{self, Sample};
+use sensorio_motion::snow::Slides;
 use sensorio_motion::trainer::{Event, Trainer};
 
 /// Ускорение свободного падения: Андроид отдаёт м/с², ядро считает в g.
@@ -30,6 +31,8 @@ const SILENT_US: i64 = 300_000;
 #[derive(Default)]
 struct Own {
     fusion: Option<Fusion>,
+    /// Какой частота оказалась.
+    rate: Option<f32>,
     waiting: Vec<(i64, Sample)>,
     last_us: i64,
 }
@@ -41,7 +44,7 @@ impl Own {
             return Vec::new();
         }
         if at_us - self.last_us > SILENT_US {
-            (self.fusion, self.waiting) = (None, Vec::new());
+            (self.fusion, self.waiting) = (self.rate.map(Self::fusion), Vec::new());
         }
         self.last_us = at_us;
         if let Some(fusion) = &mut self.fusion {
@@ -52,11 +55,17 @@ impl Own {
         if span < MEASURE_US {
             return Vec::new();
         }
-        let mut fusion = Fusion::trusting((self.waiting.len() - 1) as f32 * 1e6 / span as f32, TRUST_S);
-        fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
+        let rate = (self.waiting.len() - 1) as f32 * 1e6 / span as f32;
+        let mut fusion = Self::fusion(rate);
         let known = self.waiting.drain(..).map(|(time, sample)| (time, fusion.next(sample))).collect();
-        self.fusion = Some(fusion);
+        (self.fusion, self.rate) = (Some(fusion), Some(rate));
         known
+    }
+
+    fn fusion(rate: f32) -> Fusion {
+        let mut fusion = Fusion::trusting(rate, TRUST_S);
+        fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
+        fusion
     }
 }
 
@@ -91,6 +100,7 @@ impl Phone {
     pub fn moved(&mut self, place: Place, at_us: i64, gyro: [f32; 3], accel: [f32; 3]) {
         let vec = |v: [f32; 3]| Vec3::new(v[0], v[1], v[2]);
         let sample = Sample { gyro: vec(gyro), accel: vec(accel) * (1.0 / G) };
+        self.trainer.shook(at_us, sample.accel.norm());
         for (time, turn) in self.own[place as usize].next(at_us, sample) {
             self.trainer.moved(place, time, turn);
         }
@@ -107,6 +117,11 @@ impl Phone {
         let mut lines = Vec::new();
         self.trainer.run(now_us, &mut |event: Event| lines.push(told::json(&event, sport, front)));
         lines
+    }
+
+    /// Едет ли человек сейчас.
+    pub fn rides(&self, now_us: i64) -> Slides {
+        self.trainer.rides(now_us)
     }
 
     /// Итог спуска, который ещё не кончился: нажали «стоп».
@@ -152,18 +167,27 @@ fn places(bits: u32) -> Vec<Place> {
 mod tests {
     use super::*;
 
-    /// Телефон в нагрудном кармане: человек крутит связанные повороты, 2 с влево и 2 с вправо.
+    /// Сколько тянет телефон на ходу, м/с²: снег трясёт его на 0,15 g.
+    fn rough(step: i32) -> f32 {
+        let mixed = (step as u32 + 1).wrapping_mul(2_654_435_761);
+        let hiss = ((mixed ^ mixed >> 15).wrapping_mul(2_246_822_519) >> 16) as f32 / 65_535.0 * 0.52 - 0.26;
+        G * (1.0 + hiss)
+    }
+
+    /// Телефон в нагрудном кармане: человек поехал, с шестой секунды крутит связанные повороты, 2 с влево и 2 с вправо, и стоит.
     #[test]
     fn a_phone_in_the_pocket_counts_turns() {
         let mut phone = Phone::new(Sport::Board, Side::Left);
         phone.go(0);
         let (mut turns, mut runs) = (Vec::new(), Vec::new());
-        for step in 0..119 * 40 {
+        for step in 0..119 * 46 {
             // телефон обещал 100 отсчётов в секунду, а отдаёт 119
             let second = step as f32 / 119.0;
-            let yaw = if second < 24.0 { 50.0 * (second * std::f32::consts::PI / 2.0).sin() } else { 0.0 };
+            let turning = (6.0..30.0).contains(&second);
+            let yaw = if turning { 50.0 * ((second - 6.0) * std::f32::consts::FRAC_PI_2).sin() } else { 0.0 };
             let at_us = 7_000_000 + (f64::from(step) * 1e6 / 119.0) as i64;
-            phone.moved(Place::Chest, at_us, [0.0, yaw.to_radians(), 0.0], [0.0, G, 0.0]); // карман: верх телефона — ось y
+            let pull = if second < 30.0 { rough(step) } else { G };
+            phone.moved(Place::Chest, at_us, [0.0, yaw.to_radians(), 0.0], [0.0, pull, 0.0]); // карман: верх телефона — ось y
             if step % 12 == 0 {
                 for line in phone.run(at_us) {
                     let event: serde_json::Value = serde_json::from_str(&line).unwrap();
@@ -183,21 +207,22 @@ mod tests {
         assert!(said.starts_with("Двенадцать поворотов."), "{said}");
     }
 
-    /// Телефон в нагрудном кармане целый день: сперва человек крутится в кафе, потом едет вниз.
+    /// Телефон в нагрудном кармане: сперва человека тянет в гору бугель, и он виляет по той же лыжне, потом едет вниз.
     #[test]
-    fn turning_about_in_a_cafe_is_not_a_run() {
+    fn swerving_behind_a_drag_lift_is_not_a_run() {
         let mut phone = Phone::new(Sport::Board, Side::Left);
         phone.go(0);
         let mut told = Vec::new();
         for step in 0..100 * 100 {
             let second = step as f32 / 100.0;
             let at_us = 5_000_000 + i64::from(step) * 10_000;
-            // повороты по 2 с: с пятой по сороковую секунду — в кафе, с пятидесятой по восьмидесятую — на склоне
+            // повороты по 2 с: с пятой по сороковую секунду — за бугелем, с пятидесятой по восьмидесятую — на склоне
             let turns = (5.0..41.0).contains(&second) || (50.0..82.0).contains(&second);
             let yaw = if turns { 60.0 * (second * std::f32::consts::FRAC_PI_2).sin() } else { 0.0 };
-            phone.moved(Place::Chest, at_us, [0.0, yaw.to_radians(), 0.0], [0.0, G, 0.0]);
+            phone.moved(Place::Chest, at_us, [0.0, yaw.to_radians(), 0.0], [0.0, rough(step), 0.0]);
             if step % 20 == 0 {
-                let metres = 2000.0 - 1.5 * (second - 48.0).clamp(0.0, 36.0) + 0.2 * (second * 1.7).sin();
+                let climbed = 1.5 * second.min(44.0);
+                let metres = 1900.0 + climbed - 1.5 * (second - 48.0).clamp(0.0, 36.0) + 0.2 * (second * 1.7).sin();
                 phone.pressed(at_us, 1013.25 * (1.0 - metres / 44_330.0).powf(1.0 / 0.1903));
                 told.extend(phone.run(at_us).into_iter().map(|line| (second, line)));
             }

@@ -52,10 +52,13 @@ press Поехали
 sleep 5
 shot 7-going
 adb shell dumpsys activity services $name | grep -q "isForeground=true"
-# экран погашен, телефон стоит в кармане, человек крутит восемь поворотов по две секунды, каждый — на четыре метра ниже, — и
-# останавливается
-adb emu sensor set acceleration 0:9.81:0
+# экран погашен, телефон стоит в кармане, снег трясёт его вразнобой: человек едет прямо, потом крутит восемь поворотов по две
+# секунды, каждый — на четыре метра ниже, — и останавливается
+snow() { while :; do adb emu sensor set acceleration "0:$((7 + RANDOM % 6)).$((RANDOM % 10)):0"; done; }
 adb shell input keyevent KEYCODE_SLEEP
+snow >/dev/null &
+snowing=$!
+sleep 8
 for hpa in "800.4 800.8" "801.2 801.6" "802.0 802.4" "802.8 803.2"; do
   adb emu sensor set gyroscope 0:0.9:0
   adb emu sensor set pressure "${hpa% *}"
@@ -65,6 +68,9 @@ for hpa in "800.4 800.8" "801.2 801.6" "802.0 802.4" "802.8 803.2"; do
   sleep 2
 done
 adb emu sensor set gyroscope 0:0:0
+kill $snowing
+wait $snowing || true
+adb emu sensor set acceleration 0:9.81:0
 sleep 16
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard

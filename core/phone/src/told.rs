@@ -50,10 +50,12 @@ fn marks_json(marks: &Marks) -> String {
 pub fn json(event: &Event, sport: Sport, front: Side) -> String {
     match event {
         Event::Say(words) => format!("{{\"is\":\"say\",\"say\":\"{words}\"}}"),
+        // когда кончился — по часам телефона: о первых поворотах спуска ядро говорит задним числом
         Event::Turn(turn, marks) => format!(
-            "{{\"is\":\"turn\",\"side\":\"{}\",\"left\":{},\"seconds\":{:.1},\"most\":{:.0},\"marks\":{}}}",
+            "{{\"is\":\"turn\",\"side\":\"{}\",\"left\":{},\"to_us\":{},\"seconds\":{:.1},\"most\":{:.0},\"marks\":{}}}",
             side_name(turn.side, sport, front),
             turn.side == Side::Left,
+            turn.to_us,
             turn.seconds(),
             turn.most,
             marks_json(marks)
