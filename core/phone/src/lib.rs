@@ -128,11 +128,11 @@ impl Phone {
         let descent = self.trainer.descent();
         let mut lines = Vec::new();
         if sure || descent.is_none() && run.turns() + run.reps > 0 {
-            let say = told::spoken(&run, self.sport, self.front);
+            let say = told::spoken(&run, self.sport);
             lines.push(told::ridden("run", &run, &say, (descent.is_none(), sure), self.sport, self.front));
         }
-        if let Some((number, parts, whole)) = descent {
-            lines.push(told::json(&Event::Descent(number, parts, whole), self.sport, self.front));
+        if let Some((number, whole)) = descent {
+            lines.push(told::json(&Event::Descent(number, whole), self.sport, self.front));
         }
         lines
     }
@@ -267,7 +267,7 @@ mod tests {
         assert!(!said.is_empty() && said.iter().all(|event| event["say"] == "На носках ложись смелее."), "{said:?}");
         let total = phone.sum_up().concat();
         println!("{total}");
-        assert!(total.contains("Над чем работать: завал на носках"), "{total}");
+        assert!(total.contains(" Завал на носках — "), "{total}");
     }
 
     /// Телефон в нагрудном кармане: едет по этим отрезкам, с и до, остальное время стоит или сидит. Высота, м, — если барометр есть.
@@ -313,8 +313,9 @@ mod tests {
         assert_eq!((&first["turns"], &first["aloud"]), (&60.into(), &true.into()));
         assert!(first["say"].as_str().unwrap().starts_with("Первый спуск: 60 поворотов"), "{first}"); // по двадцать на отрезок
         assert!(first["say"].as_str().unwrap().contains(" за 5 минут. На пятках дуга "), "{first}");
-        // второй без остановок: итог он только что слышал, и на подъёмнике это просто строка на экране
-        assert_eq!((&second["turns"], &second["aloud"]), (&20.into(), &false.into()));
+        // на остановке — коротко, весь разбор — на подъёмнике
+        assert_eq!((&second["turns"], &second["aloud"]), (&20.into(), &true.into()));
+        assert_eq!(runs[3].1["say"], "Двадцать поворотов.");
         assert!(phone.sum_up().is_empty());
     }
 

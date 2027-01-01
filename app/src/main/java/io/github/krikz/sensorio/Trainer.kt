@@ -455,7 +455,7 @@ class Trainer(private val context: Context) {
                 val rows = told.getJSONArray("rows")
                 val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) })
                 screen.update { it.copy(report = report, turns = emptyList()) }
-                if (told.getBoolean("aloud")) voice.say(report.say) // спуск без остановок он уже слышал
+                if (told.getBoolean("aloud")) voice.say(report.say) // на «Стоп» — только весь спуск, без последнего куска
                 if (example == null) today(told, stopped)
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
