@@ -229,6 +229,41 @@ impl Fitting {
     }
 }
 
+/// Куда смотрит нос доски на самом деле. Датчик клеят на глаз и ошибаются градусов на десять, а доска едет носом вниз: этот наклон
+/// подмешивается к канту, одной стороне прибавляет, другой убавляет. Но с канта на кант доска ложится вокруг своей длинной оси, и быстрее
+/// она никак не поворачивается, — по перекладкам ось и видно.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Nose {
+    along: f32,
+    across: f32,
+    both: f32,
+}
+
+/// Перекладок хватает, чтобы судить, когда их набралось на столько (°/с)²·с: одна — тысяч пять. На столько градусов уже не ошибаются.
+const ROLLED: f32 = 30_000.0;
+const ASKEW: f32 = 25.0;
+
+impl Nose {
+    /// Датчик поворачивается так быстро, °/с, в своих осях. Набралось перекладок — вот посадка поточнее.
+    pub fn next(&mut self, mount: &Mount, spin: Vec3, dt: f32) -> Option<Mount> {
+        let (along, across) = (spin.dot(mount.left), spin.dot(mount.forward));
+        self.along += along * along * dt;
+        self.across += across * across * dt;
+        self.both += along * across * dt;
+        if self.along < ROLLED {
+            return None;
+        }
+        let Nose { along, across, both } = core::mem::take(self);
+        let off = 0.5 * libm::atan2f(2.0 * both, along - across);
+        if degrees(off).abs() > ASKEW {
+            return None;
+        }
+        let (sin, cos) = libm::sincosf(off);
+        let left = mount.left * cos + mount.forward * sin;
+        Some(Mount { forward: left.cross(mount.up), left, up: mount.up })
+    }
+}
+
 /// Поза в один момент.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pose {

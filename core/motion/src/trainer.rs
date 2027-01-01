@@ -3,7 +3,7 @@
 //! Телефон отдаёт сюда пакеты и зовёт [`Trainer::run`]; назад приходят события: что сказать, какой был поворот, какой
 //! датчик пропал. Поза собирается с опозданием в четверть секунды — чтобы успели дойти пакеты всех датчиков.
 
-use crate::body::{Fitting, Lean, Misfit, Mount, Place, Pose, Side, PLACES};
+use crate::body::{Fitting, Lean, Misfit, Mount, Nose, Place, Pose, Side, PLACES};
 use crate::clock::Clock;
 use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_SEEN};
 use crate::height::Height;
@@ -98,6 +98,13 @@ impl Track {
         let (before, after) = (self.at(at_us - YAW_US)?, self.at(at_us + YAW_US)?);
         let change = after * before.back();
         Some(degrees(2.0 * libm::atan2f(change.z, change.w.abs()) * change.w.signum()) / (2.0 * YAW_US as f32 / 1e6))
+    }
+
+    /// Как быстро он поворачивается вообще, °/с, в его осях.
+    fn spin(&self, at_us: i64) -> Option<Vec3> {
+        let (before, after) = (self.at(at_us - YAW_US)?, self.at(at_us + YAW_US)?);
+        let change = before.back() * after;
+        Some(Vec3::new(change.x, change.y, change.z) * (degrees(change.w.signum()) / (YAW_US as f32 / 1e6)))
     }
 }
 
@@ -309,6 +316,7 @@ pub struct Trainer {
     pose: Pose,
     turns: Option<(Turns, Sight)>,
     by_edge: bool,
+    nose: Nose,
     reps: Reps,
     /// Два самых глубоких приседания подхода, °.
     lowest: [f32; 2],
@@ -376,6 +384,7 @@ impl Trainer {
             pose: Pose::default(),
             turns: None,
             by_edge: false,
+            nose: Nose::default(),
             reps: Reps::default(),
             lowest: [0.0; 2],
             halves: 0,
@@ -797,7 +806,20 @@ impl Trainer {
         Some(yaw + LEAN * into * sure)
     }
 
+    /// Датчик на доске приклеен на глаз: по первым перекладкам поправить, куда смотрит нос.
+    fn aim(&mut self, at_us: i64) {
+        let board = Place::Board as usize;
+        if self.edges() != [Place::Board] || self.rides(at_us) != Slides::Yes {
+            return;
+        }
+        let Some((mount, spin)) = self.mounts[board].zip(self.tracks[board].spin(at_us)) else { return };
+        if let Some(better) = self.nose.next(&mount, spin, STEP_US as f32 / 1e6) {
+            self.mounts[board] = Some(better);
+        }
+    }
+
     fn riding(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
+        self.aim(at_us);
         let by_edge = !self.ploughs(at_us) && !self.edges().is_empty();
         self.by_edge = by_edge;
         let slides = self.snow.slides(at_us);

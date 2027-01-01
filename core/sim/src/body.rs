@@ -13,8 +13,9 @@ const G: f64 = 9.80665;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Angles {
     pub shank: [f64; 2],
-    /// Доска: к носкам — плюс.
+    /// Доска: к носкам — плюс. И насколько она завалена вправо от человека: впереди левая нога — нос слева, и на склоне это минус.
     pub board: f64,
+    pub tip: f64,
     pub thigh: [f64; 2],
     pub pelvis: f64,
     pub chest: f64,
@@ -42,6 +43,7 @@ impl Angles {
         Angles {
             shank: pair(self.shank, other.shank),
             board: mix(self.board, other.board),
+            tip: mix(self.tip, other.tip),
             thigh: pair(self.thigh, other.thigh),
             pelvis: mix(self.pelvis, other.pelvis),
             chest: mix(self.chest, other.chest),
@@ -75,7 +77,7 @@ impl Angles {
             Place::LeftShank | Place::LeftThigh => self.right + self.legs[0],
             Place::RightShank | Place::RightThigh => self.right + self.legs[1],
             Place::Pelvis | Place::Chest => self.right,
-            Place::Board => 0.0,
+            Place::Board => self.tip,
         }
     }
 
@@ -142,6 +144,8 @@ pub struct Flaws {
     pub accel_zero: f64,
     /// Мышца шевелит датчик: на столько градусов при согнутом под прямым углом колене.
     pub muscle: f64,
+    /// На доску датчик приклеен криво: стрелка мимо носа на столько градусов.
+    pub askew: f64,
 }
 
 impl Default for Flaws {
@@ -154,6 +158,7 @@ impl Default for Flaws {
             accel_noise: 0.002,
             accel_zero: 0.03,
             muscle: 4.0,
+            askew: 8.0,
         }
     }
 }
@@ -185,7 +190,7 @@ impl Ride {
     /// `nose` — куда тот смотрит: влево — 90°, вправо — -90.
     pub fn felt(&self, place: Place, nose: f64, rate_hz: f64, flaws: Flaws, dice: &mut Dice) -> Vec<Sample> {
         let worn = if place == Place::Board {
-            matrix(nose + dice.upto(8.0), dice.upto(3.0), dice.upto(3.0))
+            matrix(nose + flaws.askew * dice.upto(1.0).signum(), dice.upto(3.0), dice.upto(3.0))
         } else {
             matrix(dice.upto(180.0), dice.upto(80.0), dice.upto(180.0))
         };
