@@ -899,8 +899,8 @@ impl Trainer {
         let yaw = self.pose.yaw?;
         let up = self.tracks[self.middle? as usize].at(at_us)?.up();
         self.wobble = self.sway.next(up, yaw, STEP_US as f32 / 1e6);
-        let Wobble { into, over, sure, .. } = self.wobble;
-        self.kinds.posed(at_us, yaw, into, STEP_US as f32 / 1e6);
+        let Wobble { into, over, sure, along, .. } = self.wobble;
+        self.kinds.posed(at_us, yaw, [into, along], STEP_US as f32 / 1e6);
         if sure > LEANS {
             let [left, right] = self.leaned;
             self.leaned = [left.max(over), right.max(-over)];

@@ -9,6 +9,8 @@
 //! сгибается одинаково. Складываем две соседние смены канта — завал уходит, остаётся колено. По высоте таза судить нельзя: он и сам
 //! поднимается на смене канта на десяток сантиметров, потому что человек выпрямляется из завала.
 //!
+//! **Таз восьмёркой.** Вбок бедро ходит раз за две дуги, а вдоль доски — раз за одну: после смены канта к носу, к концу дуги к хвосту.
+//!
 //! То же на питоне, по записи, — `phone/tools/turn_kinds.py`; сверка с правдой, двумя измеренными спусками, — `phone/tests/kind.rs`.
 
 use crate::body::Side;
@@ -56,18 +58,23 @@ pub struct Kind {
     pub bend: Option<f32>,
     /// На сколько секунд позже, чем начало поворачивать тело, доска легла плоско — и дальше на новый кант.
     pub late: Option<f32>,
+    /// Таз восьмёркой: насколько бедро подалось к носу в первой половине дуги и к хвосту во второй, °. Наоборот — минус.
+    pub eight: Option<f32>,
 }
 
-/// Двадцатая доля секунды: какая по счёту, толчок вдоль земли, м/с, поворот тела, °, и наклон бедра в ту сторону, °, — сумма и сколько отсчётов.
+/// Двадцатая доля секунды: какая по счёту, толчок вдоль земли, м/с, поворот тела, °, наклон бедра в ту сторону и к носу, °, — суммы и сколько
+/// в них отсчётов.
 #[derive(Clone, Copy, Debug)]
 struct Tick {
     number: i64,
     push: [f32; 2],
     yaw: f32,
-    lean: (f32, u8),
+    lean: f32,
+    along: f32,
+    poses: u8,
 }
 
-const SILENT: Tick = Tick { number: -1, push: [0.0; 2], yaw: 0.0, lean: (0.0, 0) };
+const SILENT: Tick = Tick { number: -1, push: [0.0; 2], yaw: 0.0, lean: 0.0, along: 0.0, poses: 0 };
 
 #[derive(Clone, Copy, Debug)]
 pub struct Kinds {
@@ -96,11 +103,11 @@ impl Kinds {
         self.pushed = at_us.div_euclid(TICK_US) - 1;
     }
 
-    /// Как тело поворачивает, °/с, и насколько бедро наклонено в ту сторону, °: влево — плюс.
-    pub fn posed(&mut self, at_us: i64, yaw: f32, lean: f32, seconds: f32) {
+    /// Как тело поворачивает, °/с, и насколько бедро наклонено в ту сторону, °: влево — плюс. И насколько — к носу.
+    pub fn posed(&mut self, at_us: i64, yaw: f32, [lean, along]: [f32; 2], seconds: f32) {
         let tick = self.open(at_us);
         tick.yaw += yaw * seconds;
-        tick.lean = (tick.lean.0 + lean, tick.lean.1 + 1);
+        (tick.lean, tick.along, tick.poses) = (tick.lean + lean, tick.along + along, tick.poses + 1);
     }
 
     /// Человек не едет: куда клонится телефон, [`crate::sway`] узнает заново.
@@ -135,6 +142,10 @@ impl Kinds {
         // выход из дуги — это смена канта, которую он только что сделал
         let knee = whole.filter(|_| self.arcs > FIRST).and_then(|(entry, exit)| self.bend(entry, exit));
         let (bend, late) = knee.unzip();
+        let eight = whole.zip(late).and_then(|((entry, exit), late)| {
+            let flat = libm::roundf(late / TICK_S) as i64;
+            self.eight(entry + flat, exit + flat)
+        });
         let sign = if side == Side::Left { 1.0 } else { -1.0 };
         let body = whole.and_then(|(entry, exit)| {
             (entry..exit).try_fold(0.0, |sum, number| Some(sum + sign * self.tick(number)?.yaw))
@@ -146,6 +157,7 @@ impl Kinds {
             radius,
             bend: heels.and_then(|heels| Some(if heels == Side::Left { bend? } else { -bend? })),
             late,
+            eight,
         }
     }
 
@@ -169,8 +181,8 @@ impl Kinds {
     /// Наклон бедра в эту двадцатую, °: снег дрожит, поэтому вместе с соседними.
     fn lean(&self, number: i64) -> Option<f32> {
         let of = |number: i64| {
-            let (sum, count) = self.tick(number)?.lean;
-            (count > 0).then(|| sum / f32::from(count))
+            let tick = self.tick(number).filter(|tick| tick.poses > 0)?;
+            Some(tick.lean / f32::from(tick.poses))
         };
         Some((of(number - 1)? + 2.0 * of(number)? + of(number + 1)?) / 4.0)
     }
@@ -185,6 +197,26 @@ impl Kinds {
         let (_, flat) = FLATS.filter_map(|step| Some((gap(step)?, step))).min_by(|a, b| a.0.total_cmp(&b.0))?;
         let half = ((other - one) / 2).clamp(HALF.0, HALF.1);
         Some((knee(flat)? - knee(flat - half)?, flat as f32 * TICK_S))
+    }
+
+    /// Дуга от плоской доски до плоской: насколько бедро подаётся к носу в первой её половине и к хвосту во второй, °. Вбок оно ходит раз за две
+    /// дуги, вдоль — раз за одну: вместе выходит восьмёрка. Сам склон — доска смотрит то вниз, то поперёк — добавляет сюда треть градуса.
+    fn eight(&self, entry: i64, exit: i64) -> Option<f32> {
+        let along = |number: i64| {
+            let tick = self.tick(number).filter(|tick| tick.poses > 0)?;
+            Some(tick.along / f32::from(tick.poses))
+        };
+        // последняя двадцатая-другая может быть ещё не видна
+        let known = (entry..exit).map_while(along).count() as i64;
+        if exit - known > entry + 2 {
+            return None;
+        }
+        let lasts = (exit - entry) as f32;
+        let sum = (entry..entry + known).filter_map(|number| {
+            let share = ((number - entry) as f32 + 0.5) / lasts;
+            Some(along(number)? * libm::sinf(share * core::f32::consts::TAU))
+        });
+        Some(2.0 * sum.sum::<f32>() / known as f32)
     }
 
     /// Как быстро бедро переваливает через доску, рад/с: полсекунды вокруг смены канта, сколько из них уже видно.
@@ -248,8 +280,8 @@ mod tests {
     const LEG: f32 = HIP_M;
 
     /// Ездок с телефоном на бедре: путь ходит на 40° туда-сюда, тело — в `1 + extra` раз шире, колено на смене канта согнуто на `work`° больше, чем в
-    /// дугах. Чем вышли дуги с шестнадцатой секунды по тридцать вторую; `sky` — слышны ли спутники.
-    fn rode(extra: f32, work: f32, sky: bool) -> Kind {
+    /// дугах, а таз ходит восьмёркой на `tip`°. Чем вышли дуги с шестнадцатой секунды по тридцать вторую; `sky` — слышны ли спутники.
+    fn rode(extra: f32, work: f32, tip: f32, sky: bool) -> Kind {
         let phase = |t: f32| PI * t / LASTS;
         let way = |t: f32| radians(20.0) * libm::sinf(phase(t)); // влево — плюс
         let lean = |t: f32| {
@@ -264,7 +296,9 @@ mod tests {
             [along[0] - across * libm::sinf(way(t)), along[1] + across * libm::cosf(way(t))]
         };
         let knee = |t: f32| 45.0 - work / 2.0 * libm::cosf(2.0 * phase(t));
-        let (mut kinds, mut sum, mut count) = (Kinds::default(), [0.0; 5], [0.0_f32; 5]);
+        // смена канта — на половине дуги
+        let eight = |t: f32| tip * libm::sinf((t / LASTS - 0.5) * 2.0 * PI);
+        let (mut kinds, mut sum, mut count) = (Kinds::default(), [0.0; 6], [0.0_f32; 6]);
         for step in 0..3400 {
             let (at_us, t) = (i64::from(step) * 10_000, step as f32 / 100.0);
             let (now, next) = (speed(t), speed(t + 0.01));
@@ -273,12 +307,12 @@ mod tests {
             if step % 2 == 0 {
                 let yaw = degrees((way(t + 0.02) - way(t)) / 0.02) * (1.0 + extra);
                 // пятки слева, и согнутое колено валит бедро к ним
-                kinds.posed(at_us, yaw, degrees(lean(t)) + knee(t), 0.02);
+                kinds.posed(at_us, yaw, [degrees(lean(t)) + knee(t), eight(t)], 0.02);
             }
             if sky && step % 100 == 0 {
                 kinds.rode(at_us, SPEED);
             }
-            // смена канта — на половине дуги; услышит её ядро на треть секунды позже
+            // о смене канта ядро услышит на треть секунды позже
             let arc = (t / LASTS - 0.5) as i32;
             if (t / LASTS - 0.5 - arc as f32) * LASTS < 0.0099 && t > 10.0 {
                 let heard = |number: f32| ((number + 0.5) * LASTS * 1e6) as i64 + 350_000;
@@ -286,7 +320,7 @@ mod tests {
                 let side = if arc % 2 == 0 { Side::Right } else { Side::Left };
                 let kind = kinds.arc(side, heard(arc as f32 - 2.0), heard(arc as f32 - 1.0), Some(Side::Left));
                 if t > 16.0 {
-                    let numbers = [kind.body, kind.path, kind.bend, kind.late, kind.radius];
+                    let numbers = [kind.body, kind.path, kind.bend, kind.late, kind.radius, kind.eight];
                     for (at, value) in numbers.into_iter().enumerate() {
                         if let Some(value) = value {
                             (sum[at], count[at]) = (sum[at] + value, count[at] + 1.0);
@@ -296,7 +330,7 @@ mod tests {
             }
         }
         let mean = |at: usize| (count[at] > 5.0).then(|| sum[at] / count[at]);
-        Kind { body: mean(0), path: mean(1), bend: mean(2), late: mean(3), radius: mean(4) }
+        Kind { body: mean(0), path: mean(1), bend: mean(2), late: mean(3), radius: mean(4), eight: mean(5) }
     }
 
     fn near(value: Option<f32>, wanted: f32, by: f32) -> bool {
@@ -306,7 +340,7 @@ mod tests {
     #[test]
     fn a_board_that_slides_turns_the_body_more_than_the_path() {
         for (extra, body) in [(0.0, 40.0), (0.5, 60.0), (1.5, 100.0)] {
-            let kind = rode(extra, 0.0, true);
+            let kind = rode(extra, 0.0, 0.0, true);
             assert!(near(kind.body, body, 2.0) && near(kind.path, 40.0, 3.0), "{extra}: {kind:?}");
             assert!(near(kind.radius, SPEED * LASTS / radians(40.0), 1.5), "{extra}: {kind:?}");
         }
@@ -315,14 +349,22 @@ mod tests {
     #[test]
     fn getting_up_is_told_from_sitting_down() {
         for work in [-30.0, 0.0, 30.0] {
-            let kind = rode(0.5, work, true);
+            let kind = rode(0.5, work, 0.0, true);
             assert!(near(kind.bend, work, 5.0) && near(kind.late, 0.0, 0.1), "{work}: {kind:?}");
         }
     }
 
     #[test]
+    fn the_figure_of_eight_has_its_direction() {
+        for tip in [-5.0, 0.0, 5.0] {
+            let kind = rode(0.5, 0.0, tip, false);
+            assert!(near(kind.eight, tip, 1.0), "{tip}: {kind:?}");
+        }
+    }
+
+    #[test]
     fn without_satellites_the_path_is_unknown_and_the_knee_is_not() {
-        let kind = rode(0.5, 30.0, false);
+        let kind = rode(0.5, 30.0, 0.0, false);
         assert!(kind.path.is_none() && near(kind.body, 60.0, 3.0) && near(kind.bend, 30.0, 5.0), "{kind:?}");
     }
 

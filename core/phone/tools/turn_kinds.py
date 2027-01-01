@@ -13,6 +13,9 @@
 **Вставал или приседал.** Бедро наклоняют двое: завал, который на смене канта на пятки и на носки ходит в разные стороны, и колено, которое сгибается
 одинаково. Складываем две соседние смены канта — завал уходит, остаётся колено. Высота таза для этого не годится: он и сам поднимается на смене
 канта на десяток сантиметров, потому что человек выпрямляется из завала.
+
+**Таз восьмёркой.** Вбок бедро ходит раз за две дуги, а вдоль доски — раз за одну: после смены канта подаётся к носу, к концу дуги — к хвосту.
+Меряем, насколько первое в первой половине дуги и второе во второй. Сам склон — доска смотрит то вниз, то поперёк — добавляет треть градуса.
 """
 import argparse
 import csv
@@ -50,12 +53,13 @@ BENDS = 12.0
 
 
 class Ride(NamedTuple):
-    """Сто раз в секунду: поворот тела, рад/с, и наклон бедра в эту сторону, ° (влево — плюс); толчок вдоль земли, м/с², осями держит
-    гироскоп; скорость со спутников, м/с."""
+    """Сто раз в секунду: поворот тела, рад/с, и наклон бедра, °, в эту сторону (влево — плюс) и к носу доски; толчок вдоль земли, м/с², осями
+    держит гироскоп; скорость со спутников, м/с."""
 
     second: np.ndarray
     yaw: np.ndarray
     lean: np.ndarray
+    along: np.ndarray
     push: np.ndarray
     speed: Optional[np.ndarray]
 
@@ -73,7 +77,7 @@ class Change(NamedTuple):
 
 class Arc(NamedTuple):
     """Дуга. Насколько повернулись тело и путь, °; радиус, м, и тяга вбок, g, где она туже всего; завал, °. Вход: на сколько секунд позже
-    поворота тела доска легла на новый кант и насколько колено согнуто сильнее, чем в дугах, °."""
+    поворота тела доска легла на новый кант и насколько колено согнуто сильнее, чем в дугах, °. Насколько таз ходил восьмёркой, °."""
 
     second: float
     heels: bool
@@ -86,6 +90,7 @@ class Arc(NamedTuple):
     lean: float
     flat: Optional[float]
     bend: Optional[float]
+    eight: Optional[float]
 
     def board(self) -> str:
         """Что делала доска."""
@@ -163,11 +168,12 @@ def feel(samples: np.ndarray, places: np.ndarray) -> Ride:
     tilt = gaussian_filter1d(tilt, 0.08 * RATE, axis=0)
     # куда клонится телефон, не узнать заранее, — но это та сторона, чей наклон ходит вместе с поворотом: как в ``sway.rs``
     together = uniform_filter1d(tilt * low(yaw, 0.8)[:, None], int(TOGETHER_S * RATE), axis=0, mode="nearest")
-    lean = np.einsum("ij,ij->i", tilt, together / np.maximum(np.linalg.norm(together, axis=1, keepdims=True), 1e-9))
+    aside = together / np.maximum(np.linalg.norm(together, axis=1, keepdims=True), 1e-9)
+    lean, along = np.einsum("ij,ij->i", tilt, aside), np.einsum("ij,ij->i", tilt, np.cross(aside, usual))
     first = level_axis(gyro, up)
     push = np.einsum("ij,ij->i", pull, first) + 1j * np.einsum("ij,ij->i", pull, np.cross(up, first))
     speed = np.interp(second + LATE_S, places[:, 0], places[:, 1]) if len(places) else None
-    return Ride(second, yaw, lean, push, speed)
+    return Ride(second, yaw, lean, along, push, speed)
 
 
 def read(recording: str) -> Ride:
@@ -249,6 +255,15 @@ def bend(ride: Ride, one: int, other: int, half: float, sign: int) -> Optional[T
     return float(knee[flat] - (knee[flat - count] + knee[flat + count]) / 2), float(steps[flat] / RATE)
 
 
+def eight(ride: Ride, since: int, till: int) -> Optional[float]:
+    """Дуга от плоской доски до плоской: насколько бедро подалось к носу в первой половине и к хвосту во второй, °."""
+    if since < 0 or till > len(ride.along):
+        return None
+    part = ride.along[since:till]
+    share = (np.arange(len(part)) + 0.5) / len(part)
+    return float(2 * np.mean((part - part.mean()) * np.sin(2 * np.pi * share)))
+
+
 def arcs(ride: Ride, chains: List[List[Change]], left_ahead: bool) -> Iterator[Arc]:
     """Дуги между соседними сменами канта."""
     sign = 1 if left_ahead else -1  # впереди левая — пятки слева
@@ -261,6 +276,8 @@ def arcs(ride: Ride, chains: List[List[Change]], left_ahead: bool) -> Iterator[A
             side = 1 if change.left else -1
             turned, radius, aside = path(ride, since, till)
             heard = [pair for pair in pairs[max(number - 1, 0) : number + 1] if pair]
+            flat = float(np.mean([pair[1] for pair in heard])) if heard else None
+            later = int(round((flat or 0) * RATE))
             yield Arc(
                 change.second,
                 change.heels,
@@ -271,8 +288,9 @@ def arcs(ride: Ride, chains: List[List[Change]], left_ahead: bool) -> Iterator[A
                 radius,
                 aside,
                 float((ride.lean[since:till] * side).max()),
-                float(np.mean([pair[1] for pair in heard])) if heard else None,
+                flat,
                 float(np.mean([pair[0] for pair in heard])) if heard else None,
+                None if flat is None else eight(ride, since + later, till + later),
             )
 
 
@@ -290,12 +308,13 @@ def legs(found: List[Arc]) -> str:
 def table(groups: Dict[str, List[Arc]]) -> None:
     """Середины по каждой кучке дуг."""
     columns = (("speed", "км/ч", "{:.0f}"), ("body", "тело", "{:.0f}°"), ("path", "путь", "{:.0f}°"), ("radius", "радиус", "{:.0f} м"),
-               ("aside", "вбок", "{:.2f} g"), ("lean", "завал", "{:.0f}°"), ("flat", "кант", "{:.2f} с"), ("bend", "колено", "{:+.0f}°"))
-    print(f"{'':20}{'дуг':>6}" + "".join(f"{title:>9}" for _, title, _ in columns))
+               ("aside", "вбок", "{:.2f} g"), ("lean", "завал", "{:.0f}°"), ("flat", "кант", "{:.2f} с"), ("bend", "колено", "{:+.0f}°"),
+               ("eight", "восьмёрка", "{:+.1f}°"))
+    print(f"{'':20}{'дуг':>6}" + "".join(f"{title:>10}" for _, title, _ in columns))
     for name, found in groups.items():
         row = [middle([getattr(arc, key) for arc in found]) * (3.6 if key == "speed" else 1) for key, _, _ in columns]
         cells = ["—" if np.isnan(value) else form.format(value) for value, (_, _, form) in zip(row, columns)]
-        print(f"{name:20}{len(found):6}" + "".join(f"{cell:>9}" for cell in cells))
+        print(f"{name:20}{len(found):6}" + "".join(f"{cell:>10}" for cell in cells))
 
 
 def shown(recording: str, found: List[Arc]) -> Dict[str, List[Arc]]:
