@@ -7,7 +7,7 @@ use crate::body::{Fitting, Lean, Misfit, Mount, Place, Pose, Side, PLACES};
 use crate::clock::Clock;
 use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_SEEN};
 use crate::height::Height;
-use crate::math::{degrees, Quat, Smooth};
+use crate::math::{degrees, Quat, Smooth, Vec3};
 use crate::packet;
 use crate::rough::Rough;
 use crate::snow::{Slides, Snow};
@@ -153,17 +153,19 @@ pub struct Arcs {
     pub seconds: f32,
     /// Насколько трясло, g: сумма по поворотам.
     pub rough: f32,
-    /// Насколько в среднем заваливался, °; не видно — пусто.
+    /// Насколько в среднем заваливался, °, — и по скольким дугам: в первых ещё не ясно. Не видно — пусто.
     pub lean: Option<f32>,
+    pub leaned: u16,
 }
 
 impl Arcs {
     fn join(&mut self, next: Arcs) {
-        let (mine, theirs) = (f32::from(self.count), f32::from(next.count));
+        let (mine, theirs) = (f32::from(self.leaned), f32::from(next.leaned));
         self.lean = match (self.lean, next.lean) {
             (Some(one), Some(other)) => Some((one * mine + other * theirs) / (mine + theirs)),
             (one, other) => one.or(other),
         };
+        self.leaned += next.leaned;
         (self.count, self.seconds, self.rough) =
             (self.count + next.count, self.seconds + next.seconds, self.rough + next.rough);
     }
@@ -206,13 +208,9 @@ impl Run {
         arcs.count += 1;
         arcs.seconds += turn.seconds();
         arcs.rough += turn.rough.unwrap_or_default();
-        match lean {
-            Some(lean) if lean > 0.0 => {
-                let count = f32::from(arcs.count);
-                arcs.lean = Some(arcs.lean.map_or(lean, |mean| mean + (lean - mean) / count));
-            }
-            Some(_) => self.astray += 1,
-            None => {}
+        if let Some(lean) = lean {
+            arcs.leaned += 1;
+            arcs.lean = Some(arcs.lean.map_or(lean, |mean| mean + (lean - mean) / f32::from(arcs.leaned)));
         }
     }
 }
@@ -276,6 +274,10 @@ const CHAIN: u16 = 10;
 /// поворот, — значит, толкается ногой или идёт.
 const LEANS: f32 = 0.5;
 const WOBBLES: f32 = 5.0;
+/// Куда клонится телефон, выясняется не с первой дуги, а то и за двадцать секунд. Прежние дуги ждут: столько их помним, и тогда завалился
+/// в поворот — это в среднем за дугу хотя бы на столько градусов в ту сторону.
+const UNSURE: usize = 32;
+const INTO: f32 = 3.0;
 /// Пока не ясно, едет ли он, повороты ждут: столько за это время и набирается.
 const EARLY: usize = 16;
 /// Дуги сравниваем, если вторая началась сразу за первой, мкс.
@@ -332,6 +334,8 @@ pub struct Trainer {
     wobble: Wobble,
     leaned: [f32; 2],
     last_lean: Option<f32>,
+    /// Дуги, в которых ещё не было ясно, завалился ли: куда клонился телефон.
+    unsure: [Option<Vec3>; UNSURE],
     seen_us: i64,
     /// Едет ли по снегу — по тряске телефона, и повороты, которые ждут ответа.
     snow: Snow,
@@ -388,6 +392,7 @@ impl Trainer {
             wobble: Wobble::default(),
             leaned: [0.0; 2],
             last_lean: None,
+            unsure: [None; UNSURE],
             seen_us: i64::MIN / 2,
             snow: Snow::default(),
             early: [None; EARLY],
@@ -810,14 +815,18 @@ impl Trainer {
             other => &mut other.insert((Turns::new(sight), sight)).0,
         };
         match turns.next(at_us, swing, STEP_US as f32 / 1e6) {
-            Now::Straight => self.leaned = [0.0; 2],
+            Now::Straight => {
+                self.leaned = [0.0; 2];
+                self.sway.arcs();
+            }
             Now::Turning { deeper } => {
                 if deeper {
                     self.deepest = now_marks;
                 }
             }
             Now::Done(turn) => {
-                let turn = Turn { rough: self.rough.between(turn.from_us, turn.to_us), ..turn };
+                let tilt = self.sway.arcs()[turn.side as usize];
+                let turn = Turn { rough: self.rough.between(turn.from_us, turn.to_us), tilt, ..turn };
                 let mut marks = self.deepest;
                 let leaned = core::mem::take(&mut self.leaned)[turn.side as usize];
                 let seen = leaned > 0.0 || self.wobble.wide > WOBBLES;
@@ -854,7 +863,8 @@ impl Trainer {
         self.run.swaps += u16::from(other.is_some());
         self.chain = if linked.is_some() { self.chain + 1 } else { 1 };
         self.run.chain = self.run.chain.max(self.chain);
-        self.run.add(&turn, marks[Mark::Lean as usize]);
+        self.run.add(&turn, lean);
+        self.judge(marks[Mark::Lean as usize].filter(|lean| *lean <= 0.0).map(|_| turn.tilt));
         self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
         tell(Event::Turn(turn, marks));
         let side = match (self.sport, turn.side == self.front, turn.side) {
@@ -873,8 +883,21 @@ impl Trainer {
 
     /// Спуск это или он толкается ногой по ровному: дуги чередуются, а на доске в них ещё и заваливаются — толчок наклоняет как попало.
     fn descends(&self) -> bool {
-        let astray = self.sport == Sport::Board && 2 * self.run.astray > self.run.turns();
-        self.run.sure() && !astray
+        let astray = self.run.astray + self.unsure.iter().flatten().count() as u16;
+        self.run.sure() && !(self.sport == Sport::Board && 2 * astray > self.run.turns())
+    }
+
+    /// Качался в дуге, а завалился ли в неё, не видно, — дуга ждёт. Ясно, куда клонится телефон, — судим все, что ждали.
+    fn judge(&mut self, doubtful: Option<Vec3>) {
+        if doubtful.is_some() {
+            self.unsure.rotate_left(1);
+            let forgotten = core::mem::replace(&mut self.unsure[UNSURE - 1], doubtful);
+            self.run.astray += u16::from(forgotten.is_some());
+        }
+        if let Some(axis) = self.sway.axis().filter(|_| self.wobble.sure > LEANS) {
+            let past = core::mem::replace(&mut self.unsure, [None; UNSURE]);
+            self.run.astray += past.iter().flatten().filter(|tilt| tilt.dot(axis) < INTO).count() as u16;
+        }
     }
 
     /// Отрезок кончился — если он был.
@@ -886,7 +909,7 @@ impl Trainer {
             tell(Event::Run(run));
         }
         if self.run.turns() > 0 {
-            (self.last, self.run) = (None, Run::default());
+            (self.last, self.run, self.unsure) = (None, Run::default(), [None; UNSURE]);
             if self.parts > 0 {
                 self.coach.onward();
             } else {
