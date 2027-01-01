@@ -19,6 +19,17 @@ ulimit -f 262144
 
 # ride <каталог> <есть ли провод INT1> [ключи check.py]
 ride() {
+    once "$@" && return
+    # Раз из шестидесяти эмулятор портит эфир: «телефон» возвращает датчику его же посылку, и так до конца проезда (#60).
+    # Прошивка тут ни при чём - ещё раз. Других причин повтор не прощает.
+    grep -q "phone/radio: Payload length .* longer than the max packet length" "$out/$1/renode.log" || return 1
+    echo "== $1: эфир испортил эмулятор (#60), ещё раз; журнал первого - $1-echo"
+    rm -rf "$out/$1-echo"
+    mv "$out/$1" "$out/$1-echo"
+    once "$@"
+}
+
+once() {
     local run="$out/$1"
     rm -rf "$run"
     mkdir -p "$run"
