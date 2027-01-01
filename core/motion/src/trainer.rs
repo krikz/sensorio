@@ -835,7 +835,8 @@ impl Trainer {
             }
             Now::Done(turn) => {
                 let tilt = self.sway.arcs()[turn.side as usize];
-                let turn = Turn { rough: self.rough.between(turn.from_us, turn.to_us), tilt, ..turn };
+                let [rough, entry] = [Rough::between, Rough::entry].map(|of| of(&self.rough, turn.from_us, turn.to_us));
+                let turn = Turn { rough, entry, tilt, ..turn };
                 let mut marks = self.deepest;
                 let leaned = core::mem::take(&mut self.leaned)[turn.side as usize];
                 let seen = leaned > 0.0 || self.wobble.wide > WOBBLES;
@@ -861,7 +862,7 @@ impl Trainer {
         let linked = other.filter(|last| turn.from_us - last.to_us < LINKED_US);
         marks[Mark::Arc as usize] = linked.map(|last| 100.0 * turn.seconds() / last.seconds());
         marks[Mark::Rough as usize] =
-            linked.and_then(|last| last.rough).zip(turn.rough).map(|(last, rough)| 100.0 * rough / last.max(1e-3));
+            linked.and_then(|last| last.rough).zip(turn.entry).map(|(last, entry)| 100.0 * entry / last.max(1e-3));
         let lean = marks[Mark::Lean as usize].filter(|lean| *lean > 0.0);
         let leans = lean.zip(core::mem::replace(&mut self.last_lean, lean)).filter(|_| linked.is_some());
         marks[Mark::LeanShare as usize] = leans.map(|(now, last)| 100.0 * now / last);

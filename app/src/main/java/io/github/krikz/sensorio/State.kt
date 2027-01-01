@@ -61,6 +61,8 @@ data class State(
     val sport: Sport = Sport.Board,
     val leftFront: Boolean = true,
     val pocket: Pocket = Pocket.Chest,
+    /** Урок: «дзынь» за каждую ровную дугу на пятках. */
+    val lesson: Boolean = false,
     /** Писать путь: для карты спуска. */
     val mapped: Boolean = false,
     val trip: Trip? = null,

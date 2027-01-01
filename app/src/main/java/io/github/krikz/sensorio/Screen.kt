@@ -54,6 +54,7 @@ class Hands(
     val sport: (Sport) -> Unit,
     val front: (Boolean) -> Unit,
     val pocket: (Pocket) -> Unit,
+    val lesson: (Boolean) -> Unit,
     val mapped: (Boolean) -> Unit,
     val wear: (String, Place?) -> Unit,
     val update: (String) -> Unit,
@@ -131,6 +132,10 @@ private fun Ready(now: State, hands: Hands) {
         Named("Телефон") { Choice(listOf(Pocket.Hip, Pocket.Hands), pocket, { it.title }, hands.pocket) }
     } else {
         Named("Телефон") { Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket) }
+        if (now.sport == Sport.Board && now.pocket != Pocket.Hands) {
+            val words = if (now.lesson) "Дзынь за каждую ровную дугу на пятках. Не надо" else "Урок: дзынь за каждую ровную дугу на пятках"
+            Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.lesson(!now.lesson) }.padding(vertical = 6.dp))
+        }
         val words = if (now.mapped) "Путь записываю, для карты спуска. Не надо" else "Записывать путь, для карты спуска"
         Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.mapped(!now.mapped) }.padding(vertical = 6.dp))
         now.trip?.let { Words(told(it), Mist, 16.sp) }
