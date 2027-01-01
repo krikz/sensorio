@@ -349,7 +349,10 @@ private fun Going(now: State, hands: Hands) {
     if (now.sport != Sport.Squat && !now.example) Today(now.day, hands.look)
 }
 
-/** Спуски за сегодня, последний сверху: «3. 13:40 — 198 поворотов за 8 минут, 570 м вниз, до 57 км/ч». Нажал — увидел его склон. */
+/**
+ * Спуски за сегодня, последний сверху: «3. 13:40 — 198 поворотов за 8 минут, 570 м вниз, до 57 км/ч, восьмёрка 41 из 60». Нажал — увидел его
+ * склон. Оттачивал одно и то же не раз — видно, растёт ли: «Восьмёрка: 4 → 5 → 7 из десяти».
+ */
 @Composable
 private fun Today(day: Day, look: (Descent) -> Unit) {
     if (day.date != LocalDate.now() || day.descents.isEmpty()) return
@@ -357,11 +360,16 @@ private fun Today(day: Day, look: (Descent) -> Unit) {
         val descents = counted(day.descents.size, "спуск", "спуска", "спусков")
         val down = if (day.drop > 0) ", ${way(day.drop.toFloat())} вниз" else ""
         Words("Сегодня: $descents, ${turns(day.turns)}$down", Snow, 18.sp, weight = FontWeight.Bold)
+        day.progress()?.let { (drill, tens) ->
+            val name = drill.title.replaceFirstChar { it.uppercase() }
+            Words("$name: ${tens.joinToString(" → ")} из десяти", if (tens.last() > tens.first()) Grass else Sun, 17.sp)
+        }
         day.descents.withIndex().reversed().forEach { (number, one) ->
             val began = Instant.ofEpochMilli(one.fromMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("H:mm"))
             val minutes = ((one.toMs - one.fromMs) / 60_000f).roundToInt().coerceAtLeast(1)
             val seen = (if (one.drop > 0) ", ${one.drop} м вниз" else "") + if (one.fastest > 0) ", до ${one.fastest} км/ч" else ""
-            val words = "${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}$seen"
+            val worked = one.drilled?.run { ", ${drill.title} $good из $judged" }.orEmpty()
+            val words = "${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}$seen$worked"
             Words(words, Mist, 16.sp, Modifier.fillMaxWidth().clickable(role = Role.Button) { look(one) }.padding(vertical = 3.dp))
         }
     }

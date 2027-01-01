@@ -546,7 +546,7 @@ class Trainer(private val context: Context) {
                     ask(asked.kind, words)
                 }
                 if (example == null) {
-                    today(told, slope, stopped)
+                    today(told, slope, stopped, if (asked == null) drilled(told) else null)
                     if (lifted && asked == null) remember(told.getJSONArray("kept"))
                 }
             }
@@ -567,8 +567,14 @@ class Trainer(private val context: Context) {
         }
     }
 
+    /** Что он оттачивал и как вышло: в `kept` это первая пара. */
+    private fun drilled(told: JSONObject): Drilled? = screen.value.run {
+        val kept = told.getJSONArray("kept")
+        Drilled(drill, kept.getInt(0), kept.getInt(1)).takeIf { sport == Sport.Board && drill != Drill.All && it.judged > 0 }
+    }
+
     /** Проехал отрезок или уехал на подъёмнике — в сегодняшний счёт. Нажал «Стоп» — ещё не уехал: может, поедет дальше. */
-    private fun today(told: JSONObject, slope: Slope?, stopped: Boolean) {
+    private fun today(told: JSONObject, slope: Slope?, stopped: Boolean, drilled: Drilled?) {
         fun clock(us: Long) = System.currentTimeMillis() - (nowUs() - us) / 1000
         val day = screen.value.day
         val now = when {
@@ -576,7 +582,7 @@ class Trainer(private val context: Context) {
                 val (from, to) = clock(told.getLong("from_us")) to clock(told.getLong("to_us"))
                 val high = slope?.run { low.toInt()..top.toInt() } ?: IntRange.EMPTY
                 val fastest = ((slope?.fastest ?: 0f) * 3.6f).toInt()
-                day.rode(Descent(from, to, told.getInt("turns"), high, fastest), LocalDate.now())
+                day.rode(Descent(from, to, told.getInt("turns"), high, fastest, drilled), LocalDate.now())
             }
             told.getString("is") == "descent" && !stopped -> day.lifted()
             else -> return
