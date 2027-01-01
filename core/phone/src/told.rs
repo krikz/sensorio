@@ -381,11 +381,15 @@ fn set(run: &Run) -> String {
     said
 }
 
+/// Столько поворотов подряд — уже связка, которой можно похвастать.
+const LINKED: u16 = 10;
+
 /// Строки итога на экран — в JSON.
 fn shown(run: &Run, sport: Sport, front: Side) -> String {
+    let linked = (run.chain >= LINKED).then(|| format!("подряд, без передышки: {}", run.chain));
     let jumps =
         (run.jumps > 0).then(|| format!("прыжки: {}, самый долгий {:.1} с", run.jumps, run.air_s).replace('.', ","));
-    let rows = jumps.into_iter().chain(rows(run, sport)).chain(leans(run, sport, front));
+    let rows = jumps.into_iter().chain(linked).chain(rows(run, sport)).chain(leans(run, sport, front));
     rows.map(|row| format!("\"{row}\"")).collect::<Vec<_>>().join(",")
 }
 
@@ -510,6 +514,8 @@ mod tests {
         let said = descended(1, &thrice, Sport::Board, Side::Left);
         assert!(said.contains(" поворотов. Три прыжка, самый долгий — 1 секунда. На пятках"), "{said}");
         assert!(shown(&thrice, Sport::Board, Side::Left).starts_with("\"прыжки: 3, самый долгий 1,0 с\","));
+        let linked = Run { chain: 88, ..thrice };
+        assert!(shown(&linked, Sport::Board, Side::Left).contains(" с\",\"подряд, без передышки: 88\""));
     }
 
     #[test]
