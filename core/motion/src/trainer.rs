@@ -119,8 +119,8 @@ pub enum Event {
     Rep(u16, Marks),
     /// Отрезок кончился: человек остановился или давно едет прямо.
     Run(Run),
-    /// Спуск кончился: человек давно не едет — он на подъёмнике. Который по счёту, из скольких отрезков и всё вместе.
-    Descent(u16, u16, Run),
+    /// Спуск кончился: человек давно не едет — он на подъёмнике. Который по счёту и все отрезки вместе.
+    Descent(u16, Run),
     /// Примерка этого датчика не вышла; остальные ждут.
     Misfit(Place, Misfit),
     /// Примерка кончилась, можно ехать — без этих: их не слышно или так и не поняли.
@@ -534,14 +534,13 @@ impl Trainer {
         self.descents = descents;
     }
 
-    /// Нынешний спуск вместе с начатым отрезком: который он, из скольких отрезков и всё вместе. Ни разу не останавливался — `None`.
-    pub fn descent(&self) -> Option<(u16, u16, Run)> {
-        let (mut whole, mut parts) = (self.whole, self.parts);
+    /// Нынешний спуск вместе с начатым отрезком: который он и всё вместе. Ни разу не останавливался — `None`.
+    pub fn descent(&self) -> Option<(u16, Run)> {
+        let mut whole = self.whole;
         if self.descends() {
             whole.join(&self.summary());
-            parts += 1;
         }
-        (self.parts > 0).then_some((self.descents + 1, parts, whole))
+        (self.parts > 0).then_some((self.descents + 1, whole))
     }
 
     /// Как сидят датчики: сохранить и вернуть завтра, если их не снимали.
@@ -1000,7 +999,7 @@ impl Trainer {
         let climbed = self.low_m.zip(now_m).is_some_and(|(low, now)| now - low > LIFT_M);
         if climbed || at_us - self.rode_us >= LIFT_US {
             self.descents += 1;
-            tell(Event::Descent(self.descents, self.parts, core::mem::take(&mut self.whole)));
+            tell(Event::Descent(self.descents, core::mem::take(&mut self.whole)));
             (self.parts, self.coach) = (0, self.fresh());
         }
     }
