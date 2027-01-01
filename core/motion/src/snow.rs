@@ -31,10 +31,11 @@ const PULL_US: i64 = 40_000;
 const STEPS: core::ops::RangeInclusive<usize> = 9..=38;
 const NO_STEPS: f32 = 0.4;
 const WALKS: f32 = 0.5;
-/// Сколько раз в секунду тяга переходит через сглаженную, в среднем за столько секунд: на ходу обычно двадцать, у медленных
-/// шагов — двенадцать. Реже — кусок ничего не прибавляет.
-const HISSES: f32 = 14.0;
+/// Сколько раз в секунду тяга поворачивает — росла и пошла вниз или наоборот, — в среднем за столько секунд. Реже — кусок ничего
+/// не прибавляет. Считаем по пятьдесят отсчётов в секунду, сколько бы телефон ни давал.
+const HISSES: f32 = 17.0;
 const HISS_S: f32 = 2.0;
+const HISS_US: i64 = 20_000;
 /// Телефон иногда замолкает сам: обычно на три секунды, но бывает и на двадцать. Молчит дольше — едет ли, уже не знаем, мкс.
 const SILENT_US: i64 = 30_000_000;
 
@@ -95,8 +96,10 @@ pub struct Snow {
     heard_us: Option<i64>,
     calm: Smooth,
     shakes: Mean,
-    /// Выше ли тяга сглаженной и сколько раз за кусок это менялось; в среднем — раз в секунду.
-    above: bool,
+    /// Тяга за прошлые двадцать миллисекунд, росла ли она, сколько раз за кусок повернула — и сколько это в секунду.
+    fine: Mean,
+    before: f32,
+    rises: bool,
     flips: u32,
     hiss: Smooth,
     hisses: f32,
@@ -115,7 +118,9 @@ impl Default for Snow {
             heard_us: None,
             calm: Smooth::default(),
             shakes: Mean::default(),
-            above: false,
+            fine: Mean::default(),
+            before: 0.0,
+            rises: false,
             flips: 0,
             hiss: Smooth::default(),
             hisses: 0.0,
@@ -136,7 +141,8 @@ impl Snow {
         self.heard_us = Some(at_us);
         if since_us > PIECE_US {
             // через дыру шагов не видно
-            (self.shakes, self.pull, self.pulled, self.flips) = (Mean::default(), Mean::default(), 0, 0);
+            (self.shakes, self.fine, self.pull) = Default::default();
+            (self.pulled, self.flips) = (0, 0);
         }
         let calm = self.calm.next(pull, since_us as f32 / 1e6, EASE_S);
         if let Some(pull) = self.pull.next(at_us, pull - 1.0, PULL_US) {
@@ -148,8 +154,10 @@ impl Snow {
             self.hisses = self.hiss.next(core::mem::take(&mut self.flips) as f32 / piece_s, piece_s, HISS_S);
             self.judge(libm::sqrtf(square));
         }
-        let above = pull > calm;
-        self.flips += u32::from(core::mem::replace(&mut self.above, above) != above);
+        if let Some(pull) = self.fine.next(at_us, pull, HISS_US) {
+            let rises = pull > core::mem::replace(&mut self.before, pull);
+            self.flips += u32::from(core::mem::replace(&mut self.rises, rises) != rises);
+        }
     }
 
     fn judge(&mut self, shakes: f32) {
