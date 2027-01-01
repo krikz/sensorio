@@ -5,11 +5,11 @@
 
 use crate::body::{Fitting, Lean, Misfit, Mount, Place, Pose, Side, PLACES};
 use crate::clock::Clock;
-use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES};
+use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_SEEN};
 use crate::height::Height;
 use crate::math::{degrees, Quat, Smooth};
 use crate::packet;
-use crate::turns::{Now, Rep, Reps, Turn, Turns, BY_EDGE, BY_KNEE, BY_THIGH, BY_YAW};
+use crate::turns::{Now, Rep, Reps, Turn, Turns, BY_EDGE, BY_EYE, BY_KNEE, BY_THIGH, BY_YAW};
 
 /// Шаг позы и насколько она отстаёт, мкс.
 const STEP_US: i64 = 20_000;
@@ -208,6 +208,8 @@ pub struct Trainer {
     sport: Sport,
     /// Какая нога на доске впереди.
     front: Side,
+    /// Позу видит камера, а не датчики.
+    watched: bool,
     /// Какие датчики человек надел и с какого времени их ждём.
     worn: [bool; PLACES],
     waits_us: Option<i64>,
@@ -252,6 +254,7 @@ impl Trainer {
         Trainer {
             sport,
             front,
+            watched: false,
             worn: [false; PLACES],
             waits_us: None,
             tracks: [Track::EMPTY; PLACES],
@@ -346,7 +349,7 @@ impl Trainer {
     fn again(&mut self) {
         self.last = None;
         self.run = Run::default();
-        self.coach = Coach::new(self.sport);
+        self.coach = if self.watched { Coach::by(SQUAT_SEEN) } else { Coach::new(self.sport) };
     }
 
     /// Нынешний спуск, даже если он ещё не кончился.
@@ -375,20 +378,19 @@ impl Trainer {
         &self.coach
     }
 
-    /// Смотреть со стороны: позу видит камера, углы готовы, и примерять нечего.
-    pub fn watching(sport: Sport) -> Self {
-        let mut trainer = Trainer::new(sport, Side::Left);
+    /// Смотреть со стороны: позу видит камера, углы готовы, и примерять нечего. Пока так — только приседания.
+    pub fn watching() -> Self {
+        let mut trainer = Trainer::new(Sport::Squat, Side::Left);
+        trainer.watched = true;
         trainer.mounts = [Some(Mount::STRAIGHT); PLACES];
         trainer.go(&[]);
         trainer
     }
 
-    /// Поза, какой её увидели: раз в 20 мс. Пока так — только приседания.
+    /// Поза, какой её увидели: раз в 20 мс.
     pub fn seen(&mut self, pose: Pose, tell: &mut dyn FnMut(Event)) {
         self.pose = pose;
-        if self.sport == Sport::Squat {
-            self.lifting(pose.at_us, tell);
-        }
+        self.lifting(pose.at_us, tell);
     }
 
     /// Дойти до нынешнего времени телефона и рассказать, что было.
@@ -542,9 +544,12 @@ impl Trainer {
         }
     }
 
-    /// Числа позы, сглаженные.
+    /// Числа позы, сглаженные. Кадры камеры сглаживать незачем: датчик дрожит, а кадр врёт целиком, и сглаженный он только шире.
     fn marks(&mut self) -> Marks {
         let mut now = marks(&self.pose, self.sport, self.front);
+        if self.watched {
+            return now;
+        }
         for (value, easing) in now.iter_mut().zip(&mut self.easing) {
             *value = value.map(|value| easing.next(value, STEP_US as f32 / 1e6, EASE_S));
         }
@@ -694,9 +699,12 @@ impl Trainer {
     fn lifting(&mut self, at_us: i64, tell: &mut dyn FnMut(Event)) {
         let marks = self.marks();
         let (knee, thigh) = (marks[Mark::Knee as usize], marks[Mark::Thigh as usize]);
-        let Some((bend, dip)) = knee.map(|knee| (knee, BY_KNEE)).or(thigh.map(|thigh| (thigh, BY_THIGH))) else {
-            return;
+        let seen = if self.watched {
+            thigh.map(|thigh| (thigh, BY_EYE))
+        } else {
+            knee.map(|knee| (knee, BY_KNEE)).or(thigh.map(|thigh| (thigh, BY_THIGH)))
         };
+        let Some((bend, dip)) = seen else { return };
         let (rep, deeper) = self.reps.next(at_us, bend, dip);
         if deeper {
             self.deepest = marks;
