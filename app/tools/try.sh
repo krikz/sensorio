@@ -51,7 +51,7 @@ adb emu sensor set pressure 800 # две тысячи метров; постав
 adb shell pm grant $name android.permission.ACCESS_COARSE_LOCATION
 adb shell pm grant $name android.permission.ACCESS_FINE_LOCATION
 adb emu geo fix 40 43 2000
-press "писать путь"
+press "Записывать путь[^\"]*"
 press Поехали
 sleep 5
 shot 7-going

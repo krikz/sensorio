@@ -125,7 +125,8 @@ private fun Ready(now: State, hands: Hands) {
         Named("Телефон") { Choice(listOf(Pocket.Hip, Pocket.Hands), pocket, { it.title }, hands.pocket) }
     } else {
         Named("Телефон") { Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket) }
-        Named("Карта спуска") { Choice(listOf(false, true), now.mapped, { if (it) "писать путь" else "не надо" }, hands.mapped) }
+        val words = if (now.mapped) "Путь записываю, для карты спуска. Не надо" else "Записывать путь, для карты спуска"
+        Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.mapped(!now.mapped) }.padding(vertical = 6.dp))
         now.trip?.let { Words(told(it), Mist, 16.sp) }
     }
     Sensors(now, hands)
