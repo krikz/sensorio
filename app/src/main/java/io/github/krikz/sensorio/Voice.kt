@@ -71,9 +71,10 @@ class Voice(private val context: Context) {
     /** «Дзынь» — вышло. */
     fun ding() = aside("ding.ogg")
 
-    /** Мимо очереди слов и не трогая музыку. */
+    /** Мимо очереди слов и не трогая музыку. Считается сразу: пока главная нить занята, за звуком успевали прийти ещё по пять раз. */
     private fun aside(name: String) {
         Log.i("sensorio", "звук: $name")
+        soundedMs = SystemClock.elapsedRealtime()
         main.post {
             bell?.release()
             bell = sound(name) {}

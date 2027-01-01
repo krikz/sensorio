@@ -13,6 +13,7 @@ pub mod height;
 pub mod math;
 pub mod packet;
 pub mod rough;
+pub mod sky;
 pub mod snow;
 pub mod sway;
 pub mod trainer;

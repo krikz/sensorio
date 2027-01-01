@@ -1,6 +1,7 @@
 package io.github.krikz.sensorio
 
 import android.content.Context
+import android.location.Location
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
@@ -29,6 +30,7 @@ class Trainer(private val context: Context) {
     private val pocket = PocketSensor(context, work, ::pocketMoved, ::pocketPressed)
     private val radio = Radio(context, work, ::found, ::silent, ::packet)
     private val way = Wayfinder(context, work) { atUs, spot, trip ->
+        placed(atUs, spot)
         record?.spot(atUs, spot)
         screen.update { it.copy(trip = trip) }
     }
@@ -273,6 +275,13 @@ class Trainer(private val context: Context) {
         if (core == 0L) return
         Core.pressed(core, atUs, hpa)
         record?.pressure(atUs, hpa)
+    }
+
+    private fun placed(atUs: Long, spot: Location) {
+        if (core == 0L) return
+        val metres = if (spot.hasAltitude()) spot.altitude.toFloat() else Float.NaN
+        val closeM = if (spot.hasVerticalAccuracy()) spot.verticalAccuracyMeters else Float.NaN
+        Core.placed(core, atUs, metres, closeM, if (spot.hasSpeed()) spot.speed else Float.NaN)
     }
 
     private fun found(address: String, name: String, battery: Int?, state: Int) {

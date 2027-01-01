@@ -98,6 +98,22 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_pressed(
     }
 }
 
+/// Место со спутников: высота и насколько ей верить, м, и скорость, м/с.
+#[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_placed(
+    _: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    at_us: jlong,
+    metres: jfloat,
+    close_m: jfloat,
+    speed: jfloat,
+) {
+    if let Some(phone) = core(handle) {
+        phone.placed(at_us, metres, close_m, speed);
+    }
+}
+
 /// Примерка датчиков; надетые — битами по порядку мест.
 #[no_mangle]
 extern "system" fn Java_io_github_krikz_sensorio_Core_fit(_: JNIEnv, _: JClass, handle: jlong, worn: jint) {

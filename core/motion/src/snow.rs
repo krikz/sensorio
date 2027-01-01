@@ -8,6 +8,10 @@
 //!
 //! Человек в сноубордических ботинках по лестнице и льду ступает медленно и неровно, и шаги себя не повторяют. Но и отдаются
 //! они реже, чем шуршит снег: раз шесть в секунду, а не десять.
+//!
+//! Мягкий снег трясёт вчетверо слабее укатанного и тоже редко — и по шороху верх спуска терялся: в первой записи со спутниками (два
+//! спуска, четырнадцать минут на ходу) так пропала каждая четвёртая минута. Но тихо и редко вместе больше не бывает почти нигде: колёса и
+//! трос гудят часто, а шагают громко. В чужом дне (SHL, 147 минут в машине, 85 пешком и бегом) таких минут — одна, и та в машине.
 
 use crate::math::Smooth;
 
@@ -36,6 +40,14 @@ const WALKS: f32 = 0.5;
 const HISSES: f32 = 17.0;
 const HISS_S: f32 = 2.0;
 const HISS_US: i64 = 20_000;
+/// Мягкий снег: за столько секунд в среднем трясёт вот настолько, g, и тяга поворачивает реже вот этого. А за последние [`HISS_S`] —
+/// не тише: встал — уже не едет.
+const LONG_S: f32 = 10.0;
+const SOFT: core::ops::Range<f32> = 0.03..0.085;
+const STILL: f32 = 0.025;
+const SLOW: f32 = 15.0;
+/// Колёса и трос: тише первого, g, и чаще второго. В машине так 98 % времени, а на снегу — два.
+const HUMS: (f32, f32) = (0.08, 16.0);
 /// Телефон иногда замолкает сам: обычно на три секунды, но бывает и на двадцать. Молчит дольше — едет ли, уже не знаем, мкс.
 const SILENT_US: i64 = 30_000_000;
 
@@ -81,8 +93,8 @@ impl Mean {
     }
 }
 
-/// Едет ли.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Едет ли: чем дальше, тем вернее.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Slides {
     #[default]
     No,
@@ -103,6 +115,11 @@ pub struct Snow {
     flips: u32,
     hiss: Smooth,
     hisses: f32,
+    /// Тряска за последние [`HISS_S`], а за [`LONG_S`] — и она, и повороты тяги.
+    short: Smooth,
+    lately: f32,
+    long: [Smooth; 2],
+    usual: [f32; 2],
     pull: Mean,
     sieve: Sieve,
     /// Просеянная тяга: последние [`PULLS`] отсчётов.
@@ -124,6 +141,10 @@ impl Default for Snow {
             flips: 0,
             hiss: Smooth::default(),
             hisses: 0.0,
+            short: Smooth::default(),
+            lately: 0.0,
+            long: [Smooth::default(); 2],
+            usual: [0.0; 2],
             pull: Mean::default(),
             sieve: Sieve::default(),
             pulls: [0.0; PULLS],
@@ -152,7 +173,12 @@ impl Snow {
         if let Some(square) = self.shakes.next(at_us, (pull - calm) * (pull - calm), PIECE_US) {
             let piece_s = PIECE_US as f32 / 1e6;
             self.hisses = self.hiss.next(core::mem::take(&mut self.flips) as f32 / piece_s, piece_s, HISS_S);
-            self.judge(libm::sqrtf(square));
+            let now = [libm::sqrtf(square), self.hisses];
+            self.lately = self.short.next(now[0], piece_s, HISS_S);
+            for ((usual, long), now) in self.usual.iter_mut().zip(&mut self.long).zip(now) {
+                *usual = long.next(now, piece_s, LONG_S);
+            }
+            self.judge(now[0]);
         }
         if let Some(pull) = self.fine.next(at_us, pull, HISS_US) {
             let rises = pull > core::mem::replace(&mut self.before, pull);
@@ -168,7 +194,8 @@ impl Snow {
             Some(steps) if steps >= WALKS => -AGAINST,
             _ => loud.min(0.0),
         };
-        self.score = self.score.clamp(0.0, MOST);
+        let least = if self.soft() { SURE } else { 0.0 };
+        self.score = self.score.clamp(least, MOST);
         self.slides = match self.slides {
             _ if self.score <= 0.0 => Slides::No,
             Slides::Yes => Slides::Yes,
@@ -182,6 +209,18 @@ impl Snow {
         let pull = |at: usize| self.pulls[(self.pulled + at) % PULLS];
         let alike = |lag: usize| (lag..PULLS).map(|at| pull(at) * pull(at - lag)).sum::<f32>() / (PULLS - lag) as f32;
         (self.pulled >= PULLS).then(|| STEPS.map(alike).fold(0.0, f32::max) / (alike(0) + 1e-7))
+    }
+
+    /// Снег мягкий: едет, но трясёт так слабо, что судить о дугах не по чему.
+    pub fn soft(&self) -> bool {
+        let [loud, often] = self.usual;
+        self.pulled >= 2 * PULLS && SOFT.contains(&loud) && often < SLOW && self.lately > STILL
+    }
+
+    /// Гудит ровно и мелко: это колёса или трос, а не снег.
+    pub fn hums(&self, at_us: i64) -> bool {
+        let ([loud, often], (quiet, quick)) = (self.usual, HUMS);
+        self.slides(at_us).is_some() && loud < quiet && often > quick
     }
 
     /// Едет ли. Телефон молчит или его нет — не знаем, `None`.
@@ -219,6 +258,28 @@ mod tests {
         assert_eq!(sliding(|second| 0.1 * libm::sinf(second * 2.0)), 0.0); // кресло качается
     }
 
+    /// Мягкий снег: 0,045 g, а тяга поворачивает тринадцать раз в секунду. Колёса трясут так же, но вдвое чаще.
+    #[test]
+    fn soft_snow_is_slow_and_wheels_are_quick() {
+        let shake = |times: f32| {
+            move |second: f32| {
+                let phase = second * times * core::f32::consts::PI;
+                0.065 * libm::sinf(phase + 2.0 * libm::sinf(second * 0.7)) * (1.0 + 0.3 * libm::sinf(second * 1.9))
+            }
+        };
+        let told = |times: f32| {
+            let (mut snow, mut soft, mut hums) = (Snow::default(), 0, 0);
+            for step in 0..6000 {
+                snow.next(step * 10_000, 1.0 + shake(times)(step as f32 / 100.0));
+                soft += u32::from(snow.soft() && snow.slides(step * 10_000) == Some(Slides::Yes));
+                hums += u32::from(snow.hums(step * 10_000));
+            }
+            (soft / 100, hums / 100)
+        };
+        assert!(matches!(told(13.0), (40.., 0..2)), "{:?}", told(13.0));
+        assert!(matches!(told(26.0), (0, 50..)), "{:?}", told(26.0));
+    }
+
     #[test]
     fn steps_are_not_sliding() {
         let step = |second: f32, period: f32| 0.9 * libm::expf(-(second % period) / 0.08) - 0.1;
@@ -229,7 +290,8 @@ mod tests {
 
     #[test]
     fn a_jump_in_the_queue_is_not_a_run() {
-        assert_eq!(sliding(|second| if (20.0..25.0).contains(&second) { 2.0 * hiss(second) } else { 0.02 }), 0.0);
+        let jump = |second: f32| if (20.0..25.0).contains(&second) { 2.0 } else { 0.01 }; // датчик и в тишине шумит
+        assert_eq!(sliding(|second| jump(second) * hiss(second)), 0.0);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use crate::height::Height;
 use crate::math::{degrees, Quat, Smooth, Vec3};
 use crate::packet;
 use crate::rough::Rough;
+use crate::sky::Sky;
 use crate::snow::{Slides, Snow};
 use crate::sway::{Sway, Wobble};
 use crate::turns::{
@@ -143,9 +144,10 @@ pub struct Run {
     /// Сколько раз повернул не туда же, куда в прошлый раз, — и самая длинная цепочка таких поворотов без перерыва.
     pub swaps: u16,
     pub chain: u16,
-    /// Сколько поворотов, в которых тело качалось, но не в поворот.
+    /// Сколько поворотов, в которых тело качалось, но не в поворот, — и сколько точно на ходу: видели спутники или слышно мягкий снег.
     pub astray: u16,
-    /// Насколько спустился, м; барометра в телефоне нет — пусто.
+    pub seen: u16,
+    /// Насколько спустился, м; ни барометра, ни спутников — пусто.
     pub drop_m: Option<f32>,
     pub reps: u16,
     /// Глубину мерил телефон в кармане: не до параллели, а как в других приседаниях этого подхода.
@@ -159,9 +161,9 @@ pub struct Run {
 pub struct Arcs {
     pub count: u16,
     pub seconds: f32,
-    /// Насколько трясло, g: сумма по поворотам.
-    pub rough: f32,
-    /// Насколько заваливался, °; с датчиком на доске — как круто она стояла на канте, а с ним и голенями — насколько круче них.
+    /// Насколько трясло, g, — мягкий снег не в счёт. Насколько заваливался, °; с датчиком на доске — как круто она стояла на канте, а с ним и
+    /// голенями — насколько круче них.
+    pub rough: Mean,
     pub lean: Mean,
     pub edge: Mean,
     pub angle: Mean,
@@ -169,11 +171,9 @@ pub struct Arcs {
 
 impl Arcs {
     fn join(&mut self, next: Arcs) {
-        (self.count, self.seconds, self.rough) =
-            (self.count + next.count, self.seconds + next.seconds, self.rough + next.rough);
-        for (mine, theirs) in
-            [&mut self.lean, &mut self.edge, &mut self.angle].into_iter().zip([next.lean, next.edge, next.angle])
-        {
+        (self.count, self.seconds) = (self.count + next.count, self.seconds + next.seconds);
+        let mine = [&mut self.rough, &mut self.lean, &mut self.edge, &mut self.angle];
+        for (mine, theirs) in mine.into_iter().zip([next.rough, next.lean, next.edge, next.angle]) {
             (mine.sum, mine.count) = (mine.sum + theirs.sum, mine.count + theirs.count);
         }
     }
@@ -195,7 +195,12 @@ impl Mean {
 
     /// Нигде не видно — пусто.
     pub fn get(self) -> Option<f32> {
-        (self.count > 0).then(|| self.sum / f32::from(self.count))
+        self.over(1)
+    }
+
+    /// Видно хотя бы в стольких поворотах, а не в одном случайном.
+    pub fn over(self, least: u16) -> Option<f32> {
+        (self.count >= least).then(|| self.sum / f32::from(self.count))
     }
 }
 
@@ -209,7 +214,8 @@ impl Run {
         self.to_us = next.to_us;
         self.left.join(next.left);
         self.right.join(next.right);
-        (self.swaps, self.astray) = (self.swaps + next.swaps, self.astray + next.astray);
+        (self.swaps, self.astray, self.seen) =
+            (self.swaps + next.swaps, self.astray + next.astray, self.seen + next.seen);
         self.chain = self.chain.max(next.chain);
         self.drop_m = self.drop_m.zip(next.drop_m).map(|(one, other)| one + other).or(self.drop_m).or(next.drop_m);
         for ((seen, good), next) in self.kept.iter_mut().zip(next.kept) {
@@ -223,11 +229,18 @@ impl Run {
 
     /// Это спуск, а не толчки ногой по ровному у подъёмника: едут то влево, то вправо. В трёх живых записях дуги чередуются в
     /// девяти случаях из десяти, а толчки — в пяти-семи; подряд без перерыва — от шестнадцати дуг, а толчков — не больше восьми.
+    /// Точно ехал — и спрашивать не о чем.
     pub fn sure(&self) -> bool {
-        self.chain >= CHAIN || self.turns() >= RUN_TURNS && 4 * self.swaps >= 3 * (self.turns() - 1)
+        let swaps = 4 * self.swaps >= 3 * self.turns().saturating_sub(1);
+        self.chain >= CHAIN || self.turns() >= RUN_TURNS && (swaps || self.vouched())
     }
 
-    fn add(&mut self, turn: &Turn, [lean, edge, angle]: [Option<f32>; 3]) {
+    /// Почти всё это — точно на ходу.
+    fn vouched(&self) -> bool {
+        2 * self.seen > self.turns()
+    }
+
+    fn add(&mut self, turn: &Turn, [rough, lean, edge, angle]: [Option<f32>; 4]) {
         if self.turns() == 0 {
             self.from_us = turn.from_us;
         }
@@ -235,7 +248,7 @@ impl Run {
         let arcs = if turn.side == Side::Left { &mut self.left } else { &mut self.right };
         arcs.count += 1;
         arcs.seconds += turn.seconds();
-        arcs.rough += turn.rough.unwrap_or_default();
+        arcs.rough.add(rough);
         arcs.lean.add(lean);
         arcs.edge.add(edge);
         arcs.angle.add(angle);
@@ -292,7 +305,7 @@ const EASE_S: f32 = 0.1;
 const OVER_US: i64 = 12_000_000;
 const RUN_TURNS: u16 = 4;
 /// Спуск — от подъёмника до подъёмника: не ехал столько — он уже наверх едет, мкс. В живых записях на склоне стоят до двух с половиной
-/// минут, а подъём с очередью занимает от семи. Есть барометр — видно и сразу: поднялся на столько метров.
+/// минут, а подъём с очередью занимает от семи. Высота известна — видно и сразу: поднялся на столько метров и поднимается дальше.
 const LIFT_US: i64 = 240_000_000;
 const LIFT_M: f32 = 20.0;
 /// Столько поворотов подряд, то туда, то сюда, бывает только на спуске.
@@ -305,8 +318,12 @@ const WOBBLES: f32 = 5.0;
 /// в поворот — это в среднем за дугу хотя бы на столько градусов в ту сторону.
 const UNSURE: usize = 32;
 const INTO: f32 = 3.0;
-/// Пока не ясно, едет ли он, повороты ждут: столько за это время и набирается.
+/// Пока не ясно, едет ли он, повороты ждут: столько за это время и набирается. Ждут не дольше стольких мкс: едет он теперь — не значит,
+/// что ехал и тогда.
 const EARLY: usize = 16;
+const EARLY_US: i64 = 30_000_000;
+/// Поворот, который ждёт, что было в его глубине и на какой высоте он начался, м.
+type Waits = (Turn, Marks, Option<f32>);
 /// Дуги сравниваем, если вторая началась сразу за первой, мкс.
 const LINKED_US: i64 = 1_500_000;
 /// Датчик молчал дольше — начатый поворот уже не тот, мкс.
@@ -350,8 +367,9 @@ pub struct Trainer {
     parts: u16,
     descents: u16,
     rode_us: i64,
-    /// Высота по барометру телефона — и с какой начат спуск, м.
+    /// Высота по барометру телефона и что видно со спутников — и с какой высоты начат спуск, м.
     height: Height,
+    sky: Sky,
     top_m: Option<f32>,
     /// Ниже этого он за спуск не был, м.
     low_m: Option<f32>,
@@ -367,7 +385,7 @@ pub struct Trainer {
     seen_us: i64,
     /// Едет ли по снегу — по тряске телефона, и повороты, которые ждут ответа.
     snow: Snow,
-    early: [Option<(Turn, Marks)>; EARLY],
+    early: [Option<Waits>; EARLY],
     rough: Rough,
     coach: Coach,
     /// Приседает с одним телефоном в кармане: с какого времени он стоит спокойно и видели ли уже стойку.
@@ -414,6 +432,7 @@ impl Trainer {
             descents: 0,
             rode_us: i64::MIN / 2,
             height: Height::default(),
+            sky: Sky::default(),
             top_m: None,
             low_m: None,
             middle: None,
@@ -463,18 +482,43 @@ impl Trainer {
         self.height.next(at_us, metres);
     }
 
+    /// Где телефон по спутникам: высота, м, и скорость, м/с, раз в секунду. Молчат — решает тряска.
+    pub fn placed(&mut self, at_us: i64, metres: f32, speed: f32) {
+        self.sky.next(at_us, metres, speed);
+    }
+
     /// Как сильно тянет телефон, g: по тряске видно, едет человек, идёт или стоит. Не говорили — повороты считаются всегда.
     pub fn shook(&mut self, at_us: i64, pull: f32) {
         self.snow.next(at_us, pull);
         self.rough.next(at_us, pull);
     }
 
-    /// Едет ли человек вниз: что скажут снег и барометр. Оба молчат — верим поворотам на слово.
+    /// Едет ли человек вниз: что скажут снег, спутники и барометр. Все молчат — верим поворотам на слово.
     pub fn rides(&self, at_us: i64) -> Slides {
         if self.height.sinks() == Some(false) {
             return Slides::No;
         }
-        self.snow.slides(at_us).unwrap_or(Slides::Yes)
+        self.slides(at_us).unwrap_or(Slides::Yes)
+    }
+
+    /// Снег слышно по тряске, скорость видно со спутников: хватит и одного. Но в гору не едут, а под гору везёт и машина: колёса гудят не
+    /// как снег, и тогда ещё не ясно.
+    fn slides(&self, at_us: i64) -> Option<Slides> {
+        let snow = self.snow.slides(at_us);
+        match self.sky.slides(at_us) {
+            Some(Slides::No) => Some(Slides::No),
+            Some(Slides::Yes) if self.snow.hums(at_us) => snow.max(Some(Slides::Maybe)),
+            seen => seen.max(snow),
+        }
+    }
+
+    /// Высота: по барометру она точнее, нет его — со спутников.
+    fn high(&self) -> &Height {
+        if self.height.now().is_some() {
+            &self.height
+        } else {
+            self.sky.height()
+        }
     }
 
     /// Примерить надетые датчики: дождаться всех, постоять, присесть. Телефона в кармане это не касается: он не пристёгнут,
@@ -837,7 +881,7 @@ impl Trainer {
         self.aim(at_us);
         let by_edge = !self.ploughs(at_us) && !self.edges().is_empty();
         self.by_edge = by_edge;
-        let slides = self.snow.slides(at_us);
+        let slides = self.slides(at_us);
         let sight = match slides {
             _ if by_edge => BY_EDGE,
             Some(_) => BY_BODY,
@@ -846,8 +890,8 @@ impl Trainer {
         let long = at_us - self.run.to_us >= OVER_US;
         let over = match slides {
             Some(Slides::No) => true,
-            Some(_) => long && self.height.sinks() == Some(false), // бугель тянет в гору
-            None => long,
+            Some(Slides::Yes) => long && self.height.sinks() == Some(false), // бугель тянет в гору
+            Some(Slides::Maybe) | None => long,
         };
         if over {
             self.over(tell);
@@ -862,9 +906,8 @@ impl Trainer {
             Slides::Yes => {
                 let early = core::mem::take(&mut self.early);
                 if slides.is_some() {
-                    for (turn, marks) in early.into_iter().flatten() {
-                        self.turned(at_us, turn, marks, tell);
-                    }
+                    let fresh = |(turn, ..): &Waits| at_us - turn.to_us < EARLY_US;
+                    early.into_iter().flatten().filter(fresh).for_each(|waits| self.turned(at_us, waits, tell));
                 } // а телефон замолк совсем — ехал ли тогда, уже не узнать
             }
         }
@@ -898,11 +941,12 @@ impl Trainer {
                 if !self.by_edge {
                     marks[Mark::ShinGap as usize] = None; // едет плугом и сам это знает
                 }
+                let waits = (turn, marks, self.high().before());
                 match self.rides(at_us) {
-                    Slides::Yes => self.turned(at_us, turn, marks, tell),
+                    Slides::Yes => self.turned(at_us, waits, tell),
                     Slides::Maybe => {
                         self.early.rotate_left(1);
-                        self.early[EARLY - 1] = Some((turn, marks));
+                        self.early[EARLY - 1] = Some(waits);
                     }
                     Slides::No => {} // повернулся, но не едет
                 }
@@ -911,28 +955,33 @@ impl Trainer {
     }
 
     /// Был поворот: в счёт, на экран и тренеру.
-    fn turned(&mut self, at_us: i64, turn: Turn, mut marks: Marks, tell: &mut dyn FnMut(Event)) {
+    fn turned(&mut self, at_us: i64, (turn, mut marks, top_m): Waits, tell: &mut dyn FnMut(Event)) {
         let other = self.last.filter(|last| last.side != turn.side);
         let linked = other.filter(|last| turn.from_us - last.to_us < LINKED_US);
+        // по мягкому снегу едет тихо, не заваливаясь: дуга есть, а судить о ней не по чему
+        let soft = self.snow.soft() || self.snow.slides(at_us).is_some_and(|slides| slides != Slides::Yes);
+        let (rough, entry) = (turn.rough.filter(|_| !soft), turn.entry.filter(|_| !soft));
         marks[Mark::Arc as usize] = linked.map(|last| 100.0 * turn.seconds() / last.seconds());
         marks[Mark::Rough as usize] =
-            linked.and_then(|last| last.rough).zip(turn.entry).map(|(last, entry)| 100.0 * entry / last.max(1e-3));
+            linked.and_then(|last| last.rough).zip(entry).map(|(last, entry)| 100.0 * entry / last.max(1e-3));
         let lean = marks[Mark::Lean as usize].filter(|lean| *lean > 0.0);
         let leans = lean.zip(core::mem::replace(&mut self.last_lean, lean)).filter(|_| linked.is_some());
         marks[Mark::LeanShare as usize] = leans.map(|(now, last)| 100.0 * now / last);
         (self.last, self.rode_us) = (Some(turn), at_us);
         if self.run.turns() == 0 {
-            self.top_m = self.height.before();
+            self.top_m = top_m;
         }
         self.run.swaps += u16::from(other.is_some());
+        let seen = self.sky.slides(at_us) == Some(Slides::Yes) && !self.snow.hums(at_us);
+        self.run.seen += u16::from(seen || self.snow.soft());
         self.chain = if linked.is_some() { self.chain + 1 } else { 1 };
         self.run.chain = self.run.chain.max(self.chain);
         let edge = (self.by_edge && self.edges() == [Place::Board]).then_some(turn.most);
         let angle = &mut marks[Mark::Angle as usize];
         *angle = angle.map(|angle| if turn.side == self.front { -angle } else { angle }); // к носкам — плюс, а нужно — в поворот
-        self.run.add(&turn, [lean, edge, *angle]);
+        self.run.add(&turn, [rough, lean, edge, *angle]);
         self.judge(marks[Mark::Lean as usize].filter(|lean| *lean <= 0.0).map(|_| turn.tilt));
-        self.run.drop_m = self.top_m.zip(self.height.now()).map(|(top, now)| top - now);
+        self.run.drop_m = self.top_m.zip(self.high().now()).map(|(top, now)| top - now);
         tell(Event::Turn(turn, marks));
         let side = match (self.sport, turn.side == self.front, turn.side) {
             (Sport::Board, true, _) => When::Heel,
@@ -941,7 +990,7 @@ impl Trainer {
             (_, _, Side::Right) => When::Right,
         };
         // один телефон советует, только когда уже ясно, что это спуск
-        if self.by_edge || self.descends() {
+        if self.by_edge || !soft && self.descends() {
             if let Some(words) = self.coach.look(at_us, &[When::Turn, side], &marks) {
                 tell(Event::Say(words));
             }
@@ -949,9 +998,11 @@ impl Trainer {
     }
 
     /// Спуск это или он толкается ногой по ровному: дуги чередуются, а на доске в них ещё и заваливаются — толчок наклоняет как попало.
+    /// По пологому и мягкому едут, почти не ложась: там довольно и того, что точно едет.
     pub fn descends(&self) -> bool {
         let astray = self.run.astray + self.unsure.iter().flatten().count() as u16;
-        self.run.sure() && !(self.sport == Sport::Board && 2 * astray > self.run.turns())
+        let leans = self.sport != Sport::Board || 2 * astray <= self.run.turns();
+        self.run.sure() && (leans || self.run.vouched())
     }
 
     /// Качался в дуге, а завалился ли в неё, не видно, — дуга ждёт. Ясно, куда клонится телефон, — судим все, что ждали.
@@ -987,7 +1038,7 @@ impl Trainer {
 
     /// Не на подъёмнике ли уже: давно не едет или поднялся. Тогда спуск кончился, и следующий отрезок — уже другого спуска.
     fn lifted(&mut self, at_us: i64, slides: Option<Slides>, tell: &mut dyn FnMut(Event)) {
-        let now_m = self.height.now();
+        let now_m = self.high().now();
         if slides == Some(Slides::Yes) && self.height.sinks() != Some(false) {
             self.rode_us = at_us;
         }
@@ -995,8 +1046,9 @@ impl Trainer {
             self.low_m = now_m;
             return;
         }
-        self.low_m = self.low_m.zip(now_m).map(|(low, now)| low.min(now));
-        let climbed = self.low_m.zip(now_m).is_some_and(|(low, now)| now - low > LIFT_M);
+        self.low_m = self.low_m.zip(now_m).map(|(low, now)| low.min(now)).or(self.low_m).or(now_m);
+        let rises = self.high().fell().is_some_and(|fell| fell < 0.0);
+        let climbed = rises && self.low_m.zip(now_m).is_some_and(|(low, now)| now - low > LIFT_M);
         if climbed || at_us - self.rode_us >= LIFT_US {
             self.descents += 1;
             tell(Event::Descent(self.descents, core::mem::take(&mut self.whole)));
