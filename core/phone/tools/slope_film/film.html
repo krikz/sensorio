@@ -1,0 +1,530 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Облёт склона</title><style>body{margin:0;background:#050a18}</style></head>
+<body><canvas id="out"></canvas>
+<script>window.onerror = (message, source, row, column) => { fetch('/log', {method: 'POST', body: 'ОШИБКА ' + message + ' строка ' + row + ':' + column}); };</script>
+<script type="module">
+import * as THREE from './three.module.min.js';
+
+const params = new URLSearchParams(location.search);
+const WIDE = Number(params.get('wide') || 1080), HIGH = Math.round(WIDE * 16 / 9);
+const SCALE = Number(params.get('scale') || 1.25);
+const CLEAN = params.get('clean') === '1';        // без титров - для вставки в чужой монтаж
+const unit = WIDE / 1080;
+const say = text => fetch('/log', {method: 'POST', body: String(text)});
+window.addEventListener('unhandledrejection', event => say('ОШИБКА ' + (event.reason && event.reason.stack || event.reason)));
+const story = await (await fetch('story.json')).json();
+const FPS = story.fps;
+const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, value));
+const ease = value => { const v = clamp(value); return v * v * (3 - 2 * v); };
+const shown = (time, from, to, fade = 0.4) => Math.min(ease((time - from) / fade), ease((to - time) / fade));
+const flip = (east, north, up) => new THREE.Vector3(east, up, -north);
+
+// ---------- сцена ----------
+const renderer = new THREE.WebGLRenderer({antialias: true, alpha: true, premultipliedAlpha: false, preserveDrawingBuffer: true, powerPreference: 'high-performance'});
+renderer.setPixelRatio(1);
+renderer.setSize(WIDE * SCALE, HIGH * SCALE, false);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.setClearColor(0x000000, 0);
+renderer.sortObjects = true;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(56, WIDE / HIGH, 4, 12000);
+const sun = flip(story.sun[0], story.sun[1], story.sun[2]);
+
+// ---------- земля ----------
+const land = story.ground;
+const count = land.wide * land.high;
+const packed = new Float32Array(await (await fetch('ground.bin')).arrayBuffer());
+const heights = packed.subarray(0, count);
+const place = new Float32Array(count * 3), normals = new Float32Array(count * 3);
+for (let row = 0; row < land.high; row++) for (let column = 0; column < land.wide; column++) {
+  const at = row * land.wide + column;
+  place[at * 3] = land.west + (land.east - land.west) * column / (land.wide - 1);
+  place[at * 3 + 1] = heights[at];
+  place[at * 3 + 2] = -(land.south + (land.north - land.south) * row / (land.high - 1));
+  normals[at * 3] = packed[count + at * 3];
+  normals[at * 3 + 1] = packed[count + at * 3 + 2];
+  normals[at * 3 + 2] = -packed[count + at * 3 + 1];
+}
+const index = new Uint32Array((land.wide - 1) * (land.high - 1) * 6);
+let write_at = 0;
+for (let row = 0; row < land.high - 1; row++) for (let column = 0; column < land.wide - 1; column++) {
+  const at = row * land.wide + column;
+  index.set([at, at + 1, at + land.wide, at + 1, at + land.wide + 1, at + land.wide], write_at);
+  write_at += 6;
+}
+const ground = new THREE.BufferGeometry();
+ground.setAttribute('position', new THREE.BufferAttribute(place, 3));
+ground.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+ground.setAttribute('light', new THREE.BufferAttribute(packed.slice(count * 4, count * 5), 1));
+ground.setAttribute('hollow', new THREE.BufferAttribute(packed.slice(count * 5, count * 6), 1));
+ground.setIndex(new THREE.BufferAttribute(index, 1));
+const FOG = new THREE.Color(0.115, 0.185, 0.305);
+const NOISE = `
+  float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+  float cloud(vec2 p) { return noise(p) * .5 + noise(p * 2.13 + 7.1) * .25 + noise(p * 4.41 + 3.7) * .125 + noise(p * 9.03 + 1.3) * .0625; }`;
+const snow = new THREE.ShaderMaterial({
+  transparent: true,
+  uniforms: {sun: {value: sun}, eye: {value: new THREE.Vector3()}, fog: {value: FOG}, far: {value: 3600},
+    bounds: {value: new THREE.Vector4(land.west, land.east, land.south, land.north)}},
+  vertexShader: `attribute float light; attribute float hollow; varying vec3 vPlace, vNormal; varying float vLight, vHollow;
+    void main() { vPlace = position; vNormal = normal; vLight = light; vHollow = hollow; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`,
+  fragmentShader: `precision highp float;
+    uniform vec3 sun, eye, fog; uniform vec4 bounds; uniform float far;
+    varying vec3 vPlace, vNormal; varying float vLight, vHollow;
+    ${NOISE}
+    float contour(float value, float wide) { float d = fwidth(value); float away = abs(fract(value - .5) - .5) / max(d, 1e-5); return (1. - smoothstep(wide - .5, wide + .7, away)) * smoothstep(.55, .18, d); }
+    void main() {
+      float d = distance(vPlace, eye);
+      vec2 flat_place = vPlace.xz;
+      float close = smoothstep(900., 120., d);
+      float e = 1.1;
+      float ripple = cloud(flat_place * .055) * 3.6 + cloud(flat_place * .24) * 1.0 * close;
+      float ripple_x = cloud((flat_place + vec2(e, 0.)) * .055) * 3.6 + cloud((flat_place + vec2(e, 0.)) * .24) * 1.0 * close;
+      float ripple_z = cloud((flat_place + vec2(0., e)) * .055) * 3.6 + cloud((flat_place + vec2(0., e)) * .24) * 1.0 * close;
+      vec3 n = normalize(vNormal - vec3(ripple_x - ripple, 0., ripple_z - ripple) * .55 / e);
+      float lit = max(dot(n, sun), 0.) * vLight;
+      float bounce = .5 + .5 * n.y;
+      vec3 color = vec3(1.0, .875, .73) * 1.27 * lit + vec3(.26, .40, .70) * (.72 + .28 * bounce) * (1. - .50 * clamp(vHollow, 0., 1.)) + vec3(.05, .06, .08) * clamp(-vHollow, 0., 1.);
+      vec3 look = normalize(eye - vPlace);
+      vec3 half_way = normalize(look + sun);
+      float glint = pow(max(dot(n, half_way), 0.), 60.) * .22 * vLight;
+      float sparkle = step(.9965, hash(floor(flat_place * 2.2))) * close * vLight * .6;
+      color += vec3(1., .93, .84) * (glint + sparkle);
+      color = color * 1.06 / (1. + color * .30); color = mix(vec3(dot(color, vec3(.3, .59, .11))), color, 1.18);
+      float h = vPlace.y;
+      color = mix(color, vec3(.13, .27, .52), contour(h / 10., .55) * .17);
+      color = mix(color, vec3(.10, .23, .48), contour(h / 50., .9) * .36);
+      float mist = 1. - exp(-pow(d / far, 2.2));
+      color = mix(color, fog, mist);
+      float edge = min(min(vPlace.x - bounds.x, bounds.y - vPlace.x), min(-vPlace.z - bounds.z, bounds.w + vPlace.z));
+      float keep = smoothstep(6., 210., edge + (cloud(flat_place * .012) - .45) * 120.);
+      if (keep < .004) discard;
+      gl_FragColor = vec4(color, keep);
+    }`,
+});
+const mountain = new THREE.Mesh(ground, snow);
+mountain.frustumCulled = false;
+mountain.renderOrder = 0;
+scene.add(mountain);
+
+function landAt(east, north) {
+  const x = clamp((east - land.west) / (land.east - land.west), 0, 0.99999) * (land.wide - 1);
+  const y = clamp((north - land.south) / (land.north - land.south), 0, 0.99999) * (land.high - 1);
+  const column = Math.floor(x), row = Math.floor(y), fx = x - column, fy = y - row, at = row * land.wide + column;
+  const low = heights[at] * (1 - fx) + heights[at + 1] * fx, high = heights[at + land.wide] * (1 - fx) + heights[at + land.wide + 1] * fx;
+  const up = low * (1 - fy) + high * fy;
+  const near = count + at * 3;
+  return {up, normal: new THREE.Vector3(packed[near], packed[near + 2], -packed[near + 1]).normalize()};
+}
+
+// ---------- след ----------
+const PALETTE = [[0, [0.25, 0.42, 1.0]], [12, [0.10, 0.72, 1.0]], [22, [0.16, 0.90, 0.62]], [32, [0.98, 0.84, 0.16]], [42, [1.0, 0.48, 0.10]], [52, [1.0, 0.16, 0.22]], [60, [1.0, 0.10, 0.45]]];
+function paint(speed) {
+  for (let at = 1; at < PALETTE.length; at++) if (speed <= PALETTE[at][0]) {
+    const [low, from] = PALETTE[at - 1], [high, to] = PALETTE[at], share = (speed - low) / (high - low);
+    return from.map((value, channel) => value + (to[channel] - value) * share);
+  }
+  return PALETTE[PALETTE.length - 1][1];
+}
+const rgb = (color, alpha = 1) => `rgba(${color.map(v => Math.round(clamp(v) * 255)).join(',')},${alpha})`;
+const TRACK_VERTEX = `attribute vec3 side; attribute vec3 up; attribute float edge, ride; attribute vec3 tint; uniform float wide, lift;
+  varying float vEdge, vRide; varying vec3 vTint, vPlace;
+  void main() { vEdge = edge; vRide = ride; vTint = tint; vPlace = position; vec3 p = position + side * edge * wide * .5 + up * lift; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.); gl_Position.z -= .00035 * gl_Position.w; }`;
+function ribbon(east, north, ride, tint, fragment, uniforms, order, blending = THREE.NormalBlending) {
+  const keep = [0];
+  for (let at = 1; at < east.length; at++) { const last = keep[keep.length - 1]; if (Math.hypot(east[at] - east[last], north[at] - north[last]) > 0.8) keep.push(at); }
+  const total = keep.length;
+  const position = new Float32Array(total * 6), side = new Float32Array(total * 6), up = new Float32Array(total * 6), colors = new Float32Array(total * 6);
+  const edge = new Float32Array(total * 2), rides = new Float32Array(total * 2), faces = [];
+  keep.forEach((at, step) => {
+    const before = keep[Math.max(0, step - 2)], after = keep[Math.min(total - 1, step + 2)];
+    const here = landAt(east[at], north[at]);
+    const along = flip(east[after] - east[before], north[after] - north[before], 0).normalize();
+    const across = new THREE.Vector3().crossVectors(along, here.normal).normalize();
+    const color = tint(at);
+    for (const which of [0, 1]) {
+      const put = step * 2 + which;
+      position.set([east[at], here.up, -north[at]], put * 3);
+      side.set([across.x, across.y, across.z], put * 3);
+      up.set([here.normal.x, here.normal.y, here.normal.z], put * 3);
+      colors.set(color, put * 3);
+      edge[put] = which ? 1 : -1;
+      rides[put] = ride[at];
+    }
+    if (step) { const a = step * 2; faces.push(a - 2, a - 1, a, a, a - 1, a + 1); }
+  });
+  const shape = new THREE.BufferGeometry();
+  shape.setAttribute('position', new THREE.BufferAttribute(position, 3));
+  shape.setAttribute('side', new THREE.BufferAttribute(side, 3));
+  shape.setAttribute('up', new THREE.BufferAttribute(up, 3));
+  shape.setAttribute('tint', new THREE.BufferAttribute(colors, 3));
+  shape.setAttribute('edge', new THREE.BufferAttribute(edge, 1));
+  shape.setAttribute('ride', new THREE.BufferAttribute(rides, 1));
+  shape.setIndex(faces);
+  const mesh = new THREE.Mesh(shape, new THREE.ShaderMaterial({transparent: true, depthWrite: false, side: THREE.DoubleSide, blending, uniforms, vertexShader: TRACK_VERTEX, fragmentShader: fragment}));
+  mesh.frustumCulled = false;
+  mesh.renderOrder = order;
+  scene.add(mesh);
+  return mesh;
+}
+const tracks = [];
+for (const [name, run] of story.runs.entries()) {
+  const uniforms = () => ({wide: {value: 6}, lift: {value: 0.9}, now: {value: -1}, strength: {value: 1}});
+  const tint = at => paint(run.speed[at]);
+  const groove = ribbon(run.east, run.north, run.time, tint, `varying float vEdge, vRide; uniform float now, strength; void main() { if (vRide > now) discard; gl_FragColor = vec4(.03, .08, .20, .62 * strength * smoothstep(1., .62, abs(vEdge))); }`, uniforms(), 2);
+  const core = ribbon(run.east, run.north, run.time, tint, `varying float vEdge, vRide; varying vec3 vTint; uniform float now, strength; void main() { if (vRide > now) discard; float fresh = exp(-max(now - vRide, 0.) * .10); gl_FragColor = vec4(mix(vTint, vec3(1.), fresh * .38 * (1. - abs(vEdge))), strength * smoothstep(1., .72, abs(vEdge))); }`, uniforms(), 3);
+  tracks[name] = {groove, core, run};
+}
+
+// ---------- дуги: точки по сторонам следа ----------
+const HEELS = [1.0, 0.45, 0.25], TOES = [0.18, 0.80, 1.0];
+const dots = [];
+for (const [name, run] of story.runs.entries()) {
+  const total = run.arcs.length;
+  const spot = new Float32Array(total * 3), color = new Float32Array(total * 3), video = new Float32Array(total), hard = new Float32Array(total);
+  run.arcs.forEach((arc, at) => {
+    const near = Math.max(1, run.time.findIndex(value => value >= arc.ride + 1));
+    const before = Math.max(0, near - 6), after = Math.min(run.east.length - 1, near + 6);
+    const along = Math.atan2(run.north[after] - run.north[before], run.east[after] - run.east[before]);
+    const away = arc.left ? 11 : -11;
+    const east = arc.east - Math.sin(along) * away, north = arc.north + Math.cos(along) * away;
+    const here = landAt(east, north);
+    spot.set([east + here.normal.x * 1.5, here.up + 1.5, -north], at * 3);
+    color.set(arc.heels ? HEELS : TOES, at * 3);
+    video[at] = arc.video;
+    hard[at] = clamp((arc.hard - 100) / 200);
+  });
+  const shape = new THREE.BufferGeometry();
+  shape.setAttribute('position', new THREE.BufferAttribute(spot, 3));
+  shape.setAttribute('tint', new THREE.BufferAttribute(color, 3));
+  shape.setAttribute('video', new THREE.BufferAttribute(video, 1));
+  shape.setAttribute('hard', new THREE.BufferAttribute(hard, 1));
+  const points = new THREE.Points(shape, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, uniforms: {clock: {value: 0}, pixels: {value: 1000}, strength: {value: 1}, big: {value: 1}},
+    vertexShader: `attribute vec3 tint; attribute float video, hard; uniform float clock, pixels, big; varying vec3 vTint; varying float vAge, vHard;
+      void main() { vTint = tint; vAge = clock - video; vHard = hard; vec4 p = modelViewMatrix * vec4(position, 1.); gl_Position = projectionMatrix * p; vec4 near_ = projectionMatrix * (p + vec4(0., 0., min(26., -p.z * .3), 0.)); gl_Position.z = near_.z / near_.w * gl_Position.w;
+        gl_PointSize = vAge < 0. ? 0. : clamp(pixels * 34. * big / -p.z, 5., 420.); }`,
+    fragmentShader: `varying vec3 vTint; varying float vAge, vHard; uniform float strength;
+      void main() { if (vAge < 0.) discard; float r = length(gl_PointCoord - .5) * 2.;
+        float pop = 1. + 1.5 * exp(-vAge * 7.);
+        float dot_ = smoothstep(.21 * pop, .17 * pop, r);
+        float rim = smoothstep(.27 * pop, .22 * pop, r) - dot_;
+        float grow = clamp(vAge / .55, 0., 1.);
+        float ring = smoothstep(.075, .0, abs(r - mix(.2, .93, sqrt(grow)))) * (1. - grow);
+        float alpha = max(max(dot_, rim * .75), ring * .9) * strength;
+        if (alpha < .01) discard;
+        vec3 color = mix(vTint, vec3(1.), dot_ * exp(-vAge * 5.) * .8);
+        color = mix(color, vec3(.03, .08, .2), rim);
+        gl_FragColor = vec4(color, alpha); }`,
+  }));
+  points.frustumCulled = false;
+  points.renderOrder = 4;
+  scene.add(points);
+  dots[name] = points;
+}
+
+// ---------- подъёмник ----------
+const liftLines = story.lifts.filter(lift => lift.line).map(lift => {
+  const {east, north} = lift.line;
+  const far = [0];
+  for (let at = 1; at < east.length; at++) far.push(far[at - 1] + Math.hypot(east[at] - east[at - 1], north[at] - north[at - 1]));
+  const line = ribbon(east, north, far, () => [0.09, 0.20, 0.42], `varying float vEdge, vRide; uniform float now, strength; void main() { if (vRide > now || fract(vRide / 46.) > .56) discard; gl_FragColor = vec4(.10, .20, .42, .85 * strength * smoothstep(1., .6, abs(vEdge))); }`,
+    {wide: {value: 9}, lift: {value: 1.2}, now: {value: -1}, strength: {value: 1}}, 2);
+  Object.assign(line.userData, {length: far[far.length - 1], lift});
+  return line;
+});
+
+// ---------- снег в воздухе ----------
+const flakes = (() => {
+  const total = 900, seed = new Float32Array(total * 3);
+  let state = 12345;
+  const random = () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; };
+  for (let at = 0; at < total * 3; at++) seed[at] = random();
+  const shape = new THREE.BufferGeometry();
+  shape.setAttribute('position', new THREE.BufferAttribute(seed, 3));
+  const points = new THREE.Points(shape, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, depthTest: true, uniforms: {eye: {value: new THREE.Vector3()}, clock: {value: 0}, pixels: {value: 1000}},
+    vertexShader: `uniform vec3 eye; uniform float clock, pixels; varying float vFade;
+      void main() { vec3 box = vec3(260., 180., 260.); vec3 p = position * box + vec3(clock * 5., -clock * 9., clock * 2.); p = mod(p - eye, box) - box * .5; float d = length(p); vFade = smoothstep(130., 60., d) * smoothstep(6., 22., d);
+        vec4 v = modelViewMatrix * vec4(p + eye, 1.); gl_Position = projectionMatrix * v; gl_PointSize = clamp(pixels * .55 / -v.z, 1.5, 9.); }`,
+    fragmentShader: `varying float vFade; void main() { float r = length(gl_PointCoord - .5) * 2.; gl_FragColor = vec4(.93, .97, 1., vFade * .75 * smoothstep(1., .2, r)); }`,
+  }));
+  points.frustumCulled = false;
+  points.renderOrder = 6;
+  scene.add(points);
+  return points;
+})();
+
+// ---------- лист ----------
+const out = document.getElementById('out');
+out.width = WIDE; out.height = HIGH;
+const paper = out.getContext('2d');
+const FACE = '"Segoe UI Variable Display", "Segoe UI", sans-serif';
+function write(text, x, y, size, weight = 600, color = '#fff', align = 'left') {
+  paper.font = `${weight} ${size * unit}px ${FACE}`;
+  paper.textAlign = align;
+  paper.textBaseline = 'alphabetic';
+  paper.fillStyle = color;
+  paper.fillText(text, x * unit, y * unit);
+}
+function plate(x, y, wide, high, radius, color) {
+  paper.beginPath();
+  paper.roundRect(x * unit, y * unit, wide * unit, high * unit, radius * unit);
+  paper.fillStyle = color;
+  paper.fill();
+}
+function fit(text, x, y, size, weight, widest) {
+  paper.font = `${weight} ${size * unit}px ${FACE}`;
+  write(text, x, y, size * Math.min(1, widest * unit / paper.measureText(text).width), weight, '#fff', 'center');
+}
+const counted = (number, one, few, many) => `${thousands(number)} ${number % 10 === 1 && number % 100 !== 11 ? one : number % 10 >= 2 && number % 10 <= 4 && (number % 100 < 10 || number % 100 > 20) ? few : many}`;
+const descents = number => number < 5 ? ['', 'спуск', 'два спуска', 'три спуска', 'четыре спуска'][number] : counted(number, 'спуск', 'спуска', 'спусков');
+const thousands = value => String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u2009');
+
+function sky(look) {
+  const tilt = look.y;                                   // куда смотрим: горизонт уходит вверх, когда смотрим вниз
+  const horizon = clamp(0.62 + tilt * 0.55, 0.30, 0.62) * HIGH;
+  const shade = paper.createLinearGradient(0, 0, 0, HIGH);
+  const at = horizon / HIGH;
+  shade.addColorStop(0, '#08101f'); shade.addColorStop(at * 0.55, '#13233f'); shade.addColorStop(at, '#35557f'); shade.addColorStop(Math.min(1, at + 0.22), '#182a48'); shade.addColorStop(1, '#091122');
+  paper.fillStyle = shade;
+  paper.fillRect(0, 0, WIDE, HIGH);
+}
+
+const point = new THREE.Vector3();
+function project(x, y, z) {
+  point.set(x, y, z).project(camera);
+  return [(point.x * 0.5 + 0.5) * 1080, (0.5 - point.y * 0.5) * 1920, point.z];
+}
+const sample = (list, at) => { const low = Math.floor(at), share = at - low; return low + 1 < list.length ? list[low] * (1 - share) + list[low + 1] * share : list[list.length - 1]; };
+
+/** Фигурка: вид сзади. lean больше нуля - завалился налево, на пятки. */
+function rider(x, y, lean, size, color) {
+  paper.save();
+  paper.translate(x * unit, y * unit);
+  paper.scale(unit * size, unit * size);
+  const glow = paper.createRadialGradient(0, -24, 4, 0, -24, 78);
+  glow.addColorStop(0, rgb(color, 0.75)); glow.addColorStop(1, rgb(color, 0));
+  paper.fillStyle = glow;
+  paper.fillRect(-90, -110, 180, 180);
+  paper.rotate(-lean);
+  paper.lineCap = 'round'; paper.lineJoin = 'round';
+  const strokes = () => {
+    paper.beginPath(); paper.moveTo(-15, 3); paper.lineTo(15, 3); paper.stroke();                       // доска
+    paper.beginPath(); paper.moveTo(-5, 0); paper.lineTo(-9, -15); paper.lineTo(-1, -29); paper.moveTo(6, 0); paper.lineTo(7, -15); paper.lineTo(-1, -29); paper.stroke();  // ноги
+    paper.beginPath(); paper.moveTo(-1, -29); paper.lineTo(3, -50); paper.stroke();                      // спина
+    paper.beginPath(); paper.moveTo(2, -47); paper.lineTo(-15, -36); paper.moveTo(2, -47); paper.lineTo(19, -41); paper.stroke();                                // руки
+  };
+  paper.strokeStyle = 'rgba(8,18,40,0.95)'; paper.lineWidth = 15; strokes();
+  paper.beginPath(); paper.arc(5, -62, 13.5, 0, 7); paper.fillStyle = 'rgba(8,18,40,0.95)'; paper.fill();
+  paper.strokeStyle = '#ffffff'; paper.lineWidth = 7.5; strokes();
+  paper.beginPath(); paper.arc(5, -62, 9.5, 0, 7); paper.fillStyle = rgb(color); paper.fill();
+  paper.restore();
+}
+
+/** Завал сейчас: держится всю дугу, между дугами переваливается плавно. */
+function leanAt(run, ride) {
+  let sum = 0, weight = 0;
+  for (const arc of run.arcs) {
+    const away = Math.abs(ride - arc.ride);
+    if (away > 8) continue;
+    const near = Math.exp(-Math.pow(away / Math.max(0.55, arc.lasts * 0.42), 2));
+    sum += (arc.left ? 1 : -1) * near; weight += near;
+  }
+  return weight > 0.02 ? sum / Math.max(weight, 0.6) : 0;
+}
+
+function profile(run, ride, clock, alpha) {
+  const left = 76, right = 1004, top = 1640, low = 1768;
+  plate(44, 1584, 992, 250, 30, `rgba(7,14,32,${0.60 * alpha})`);
+  paper.globalAlpha = alpha;
+  const span = run.passed[run.passed.length - 1], high = Math.max(...run.up), deep = Math.min(...run.up);
+  const at = Math.max(0, run.time.findIndex(value => value >= ride));
+  paper.lineCap = 'round';
+  let last = null;
+  for (let step = 0; step < run.up.length; step += 6) {
+    const x = left + (right - left) * run.passed[step] / span, y = low - (low - top) * (run.up[step] - deep) / (high - deep);
+    if (last) {
+      paper.beginPath(); paper.moveTo(last[0] * unit, last[1] * unit); paper.lineTo(x * unit, y * unit);
+      const gone = step <= at;
+      paper.strokeStyle = gone ? rgb(paint(run.speed[step])) : 'rgba(190,208,240,0.28)';
+      paper.lineWidth = (gone ? 10 : 5) * unit; paper.stroke();
+    }
+    last = [x, y];
+  }
+  const x = left + (right - left) * run.passed[at] / span, y = low - (low - top) * (run.up[at] - deep) / (high - deep);
+  paper.beginPath(); paper.arc(x * unit, y * unit, 15 * unit, 0, 7); paper.fillStyle = '#fff'; paper.fill();
+  paper.beginPath(); paper.arc(x * unit, y * unit, 9 * unit, 0, 7); paper.fillStyle = rgb(paint(run.speed[at])); paper.fill();
+  const arcs = run.arcs.filter(arc => arc.video <= clock).length;
+  write(`высота ${thousands(run.up[at])} м`, 76, 1814, 32, 600, 'rgba(226,235,252,0.92)');
+  write(`дуг ${arcs}`, 1004, 1814, 32, 600, 'rgba(226,235,252,0.92)', 'right');
+  paper.globalAlpha = 1;
+}
+
+const runAt = time => { for (const [name, run] of story.runs.entries()) if (time >= run.begin && time < run.begin + run.lasts) return [name, run]; return null; };
+const liftAt = time => story.lifts.find(lift => time >= lift.begin && time < lift.begin + lift.lasts);
+
+function draw(frame) {
+  const time = frame / FPS;
+  const eye = story.camera[frame], look = story.target[frame];
+  camera.position.copy(flip(eye[0], eye[1], eye[2]));
+  camera.lookAt(flip(look[0], look[1], look[2]));
+  camera.updateMatrixWorld();
+  const pixels = HIGH * SCALE / (2 * Math.tan(camera.fov * Math.PI / 360));
+  snow.uniforms.eye.value.copy(camera.position);
+  const direction = new THREE.Vector3();
+  camera.getWorldDirection(direction);
+  const now = runAt(time);
+  const outro = ease((time - story.outro) / 3.2);
+  const lifting = liftAt(time);
+  const wander = Math.max(outro, lifting ? ease((time - lifting.begin) / 1.4) : 0, time < story.intro ? 1 : 0);
+  snow.uniforms.far.value = story.far * (1 + 1.45 * wander);
+  for (const [name, {groove, core, run}] of tracks.entries()) {
+    const past = time >= run.begin + run.lasts;
+    const ride = past ? 1e9 : time < run.begin ? -1 : sample(run.ride, (time - run.begin) * FPS);
+    const other = now && now[0] !== name;
+    for (const [mesh, wide] of [[groove, 8.4], [core, 5.2]]) {
+      mesh.material.uniforms.now.value = ride;
+      mesh.material.uniforms.wide.value = wide * (1 + 2.6 * wander + 2.4 * outro);
+      mesh.material.uniforms.strength.value = other ? 0.55 : 1;
+    }
+    const points = dots[name].material.uniforms;
+    points.clock.value = time; points.pixels.value = pixels; points.strength.value = other ? 0.35 : 1; points.big.value = 1 + 0.5 * wander;
+    dots[name].visible = time >= run.begin;
+  }
+  for (const line of liftLines) {
+    const {lift, length} = line.userData;
+    line.material.uniforms.now.value = time < lift.begin ? -1 : ease((time - lift.begin - 0.35) / (lift.lasts - 1.3)) * length;
+    line.material.uniforms.wide.value = 9 + 10 * wander;
+    line.material.uniforms.strength.value = lifting === lift ? 1 : outro * 0.8;
+  }
+  flakes.material.uniforms.eye.value.copy(camera.position); flakes.material.uniforms.clock.value = time; flakes.material.uniforms.pixels.value = pixels;
+  renderer.render(scene, camera);
+
+  sky(direction);
+  paper.imageSmoothingQuality = 'high';
+  paper.drawImage(renderer.domElement, 0, 0, WIDE, HIGH);
+  const dim = paper.createRadialGradient(WIDE / 2, HIGH * 0.47, HIGH * 0.28, WIDE / 2, HIGH * 0.47, HIGH * 0.68);
+  dim.addColorStop(0, 'rgba(4,9,22,0)'); dim.addColorStop(1, 'rgba(4,9,22,0.55)');
+  paper.fillStyle = dim; paper.fillRect(0, 0, WIDE, HIGH);
+
+  if (now) {
+    const [name, run] = now;
+    const ride = sample(run.ride, (time - run.begin) * FPS);
+    const step = clamp((ride - run.time[0]) / 0.25, 0, run.time.length - 1);
+    const east = sample(run.east, step), north = sample(run.north, step), speed = sample(run.speed, step);
+    const here = landAt(east, north);
+    const [x, y, depth] = project(east, here.up + 1, -north);
+    if (depth < 1) {
+      const close = pixels / SCALE / unit / camera.position.distanceTo(flip(east, north, here.up));
+      const size = clamp(close * 0.33, 0.85, 2.4);
+      const moving = clamp(speed / 10);
+      rider(x, y, leanAt(run, ride) * 0.62 * moving, size, paint(speed));
+      if (!CLEAN) {
+        const label = String(Math.round(speed));
+        paper.font = `800 ${84 * unit}px ${FACE}`;
+        const wide = paper.measureText(label).width / unit;
+        const left = clamp(x + 58 + 46 * size, 60, 1080 - wide - 150);
+        plate(left - 22, y - 152, wide + 138, 104, 26, 'rgba(7,14,32,0.66)');
+        write(label, left, y - 70, 84, 800, '#fff');
+        write('км/ч', left + wide + 10, y - 72, 32, 600, 'rgba(226,235,252,0.85)');
+      }
+    }
+    if (!CLEAN) {
+      const alpha = shown(time, run.begin + 0.2, run.begin + run.lasts, 0.5);
+      profile(run, ride, time, alpha);
+      paper.globalAlpha = alpha;
+      plate(44, 92, 330, 104, 30, 'rgba(7,14,32,0.60)');
+      write(story.runs.length > 1 ? `Спуск ${name + 1}` : 'Спуск', 76, 164, 60, 800, '#fff');
+      paper.globalAlpha = 1;
+      if (name === 0) {
+        const hint = shown(time, run.begin + 0.9, run.begin + 7.6, 0.5);
+        if (hint) {
+          paper.globalAlpha = hint;
+          plate(44, 1448, 992, 112, 30, 'rgba(7,14,32,0.60)');
+          paper.beginPath(); paper.arc(94 * unit, 1504 * unit, 15 * unit, 0, 7); paper.fillStyle = rgb(HEELS); paper.fill();
+          write('на пятках', 122, 1516, 36, 600);
+          paper.beginPath(); paper.arc(334 * unit, 1504 * unit, 15 * unit, 0, 7); paper.fillStyle = rgb(TOES); paper.fill();
+          write('на носках', 362, 1516, 36, 600);
+          write('каждая дуга — нота', 1004, 1516, 36, 600, 'rgba(255,214,140,0.98)', 'right');
+          paper.globalAlpha = 1;
+        }
+      }
+      const topFrame = run.ride.findIndex(value => value >= run.top_ride);
+      const topTime = run.begin + topFrame / FPS;
+      const best = run.slowed ? shown(time, topTime - 0.15, topTime + 1.8, 0.3) : 0;
+      if (best) {
+        paper.globalAlpha = best;
+        const grow = 1 + 0.10 * Math.exp(-Math.max(0, time - topTime) * 5);
+        paper.save(); paper.translate(540 * unit, 420 * unit); paper.scale(grow, grow); paper.translate(-540 * unit, -420 * unit);
+        plate(200, 268, 680, 236, 44, 'rgba(7,14,32,0.66)');
+        write(`${run.top} км/ч`, 540, 388, 118, 800, rgb(paint(run.top)), 'center');
+        write('самое быстрое место', 540, 462, 46, 600, '#fff', 'center');
+        paper.restore();
+        paper.globalAlpha = 1;
+      }
+    }
+  }
+  if (!CLEAN) {
+    const title = shown(time, 0.25, story.intro - 0.35, 0.6);
+    if (title) {
+      paper.globalAlpha = title;
+      paper.shadowColor = 'rgba(0,0,0,0.55)'; paper.shadowBlur = 26 * unit;
+      fit(story.words.title, 540, 330, 148, 800, 940);
+      write(`${descents(story.words.runs)} по записи телефона`, 540, 412, 48, 600, 'rgba(226,235,252,0.95)', 'center');
+      paper.shadowBlur = 0; paper.globalAlpha = 1;
+    }
+    const lifted = lifting ? shown(time, lifting.begin + 0.5, lifting.begin + lifting.lasts - 0.3, 0.5) : 0;
+    if (lifted) {
+      paper.globalAlpha = lifted;
+      paper.shadowColor = 'rgba(0,0,0,0.55)'; paper.shadowBlur = 22 * unit;
+      write('и обратно наверх', 540, 330, 84, 800, '#fff', 'center');
+      paper.shadowBlur = 0; paper.globalAlpha = 1;
+    }
+    const last = ease((time - story.outro - 1.5) / 0.7);
+    if (last) {
+      paper.globalAlpha = last;
+      paper.shadowColor = 'rgba(0,0,0,0.55)'; paper.shadowBlur = 24 * unit;
+      write(`${story.words.way} км`, 300, 300, 110, 800, '#fff', 'center');
+      write('по снегу', 300, 358, 42, 600, 'rgba(226,235,252,0.92)', 'center');
+      write(`${thousands(story.words.down)} м`, 780, 300, 110, 800, '#fff', 'center');
+      write('вниз', 780, 358, 42, 600, 'rgba(226,235,252,0.92)', 'center');
+      const second = ease((time - story.outro - 2.4) / 0.7);
+      paper.globalAlpha = second;
+      write(counted(story.words.arcs, 'дуга', 'дуги', 'дуг'), 286, 1632, 106, 800, '#fff', 'center');
+      write('и каждая — нота', 286, 1690, 42, 600, 'rgba(226,235,252,0.92)', 'center');
+      write(`${story.words.top} км/ч`, 796, 1632, 106, 800, rgb(paint(story.words.top)), 'center');
+      write('быстрее всего', 796, 1690, 42, 600, 'rgba(226,235,252,0.92)', 'center');
+      paper.globalAlpha = second * 0.75;
+      write('рельеф: SRTM, шаг 30 м — бугров на нём нет', 540, 1846, 30, 500, 'rgba(206,220,246,0.9)', 'center');
+      paper.shadowBlur = 0; paper.globalAlpha = 1;
+    }
+    for (const run of story.runs) {
+      const since = time - run.begin;                     // склейка: вспышка на ударе
+      if (since >= 0 && since < 0.5) { paper.globalAlpha = 0.9 * Math.exp(-since * 9); paper.fillStyle = '#f4f9ff'; paper.fillRect(0, 0, WIDE, HIGH); paper.globalAlpha = 1; }
+    }
+    const dark = Math.max(1 - time / 0.5, (time - story.total + 0.7) / 0.65);
+    if (dark > 0) { paper.globalAlpha = clamp(dark); paper.fillStyle = '#03060f'; paper.fillRect(0, 0, WIDE, HIGH); paper.globalAlpha = 1; }
+  }
+}
+
+const info = renderer.getContext().getExtension('WEBGL_debug_renderer_info');
+await say('кадров ' + story.frames + ', видеокарта ' + (info ? renderer.getContext().getParameter(info.UNMASKED_RENDERER_WEBGL) : '?'));
+const list = (params.get('frames') || '').split(',').filter(Boolean).map(Number);
+const from = Number(params.get('from') || 0), to = Number(params.get('to') || story.frames);
+const frames = list.length ? list : Array.from({length: to - from}, (_, at) => from + at);
+const begin = performance.now();
+for (const frame of frames) {
+  draw(frame);
+  const blob = await new Promise(done => out.toBlob(done, 'image/jpeg', 0.94));
+  for (let attempt = 1; ; attempt++) {
+    try { await fetch('/frame/' + frame, {method: 'POST', body: blob}); break; } catch (error) {
+      if (attempt === 20) throw error;
+      await new Promise(done => setTimeout(done, 100 * attempt));
+    }
+  }
+}
+await say('ГОТОВО ' + frames.length + ' кадров за ' + ((performance.now() - begin) / 1000).toFixed(1) + ' с');
+</script></body></html>
