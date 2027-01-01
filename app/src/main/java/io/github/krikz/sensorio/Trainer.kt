@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import java.io.BufferedReader
 import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -361,8 +362,17 @@ class Trainer(private val context: Context) {
         override fun run() {
             if (core == 0L) return
             advance(nowUs())
+            keepHearing()
             work.postDelayed(this, STEP_MS)
         }
+    }
+
+    private fun keepHearing() {
+        val heardMs = pocket.heardMs ?: return
+        val why = Hush.due(SystemClock.elapsedRealtime(), heardMs, voice.soundedMs) ?: return
+        voice.hush()
+        record?.hushed(nowUs(), why)
+        Log.i("sensorio", "неслышный звук: $why")
     }
 
     private fun advance(atUs: Long) {

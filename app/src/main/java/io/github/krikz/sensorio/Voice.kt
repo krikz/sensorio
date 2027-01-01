@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.io.IOException
@@ -23,7 +24,13 @@ class Voice(private val context: Context) {
     private val waiting = ArrayDeque<String>()
     private var speaking = false
     private var player: MediaPlayer? = null
+    private var whisper: MediaPlayer? = null
     private var systemReady = false
+
+    /** Когда приложение звучало само, мс от включения телефона. Голос системы не в счёт: там звучит не оно. */
+    @Volatile
+    var soundedMs = 0L
+        private set
 
     private val manner = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -57,6 +64,14 @@ class Voice(private val context: Context) {
         }
     }
 
+    /** Прозвучать так, чтобы никто не услышал, и музыку не тронуть. Зачем — [Hush]. */
+    fun hush() {
+        main.post {
+            whisper?.release()
+            whisper = sound("hush.ogg") {}
+        }
+    }
+
     private fun after() {
         main.post { next() }
     }
@@ -77,24 +92,30 @@ class Voice(private val context: Context) {
         speaking = false
     }
 
-    private fun recorded(words: String): Boolean = try {
-        context.assets.openFd("voice/${file(words)}").use { sound ->
-            player?.release()
-            player = MediaPlayer().apply {
+    private fun recorded(words: String): Boolean {
+        player?.release()
+        player = sound("voice/${file(words)}", ::after)
+        return player != null
+    }
+
+    /** Запись начала звучать; нет такой — `null`. */
+    private fun sound(name: String, over: () -> Unit): MediaPlayer? = try {
+        context.assets.openFd(name).use { sound ->
+            MediaPlayer().apply {
                 setAudioAttributes(manner)
                 setDataSource(sound.fileDescriptor, sound.startOffset, sound.length)
-                setOnCompletionListener { after() }
+                setOnCompletionListener { over() }
                 setOnErrorListener { _, _, _ ->
-                    after()
+                    over()
                     true
                 }
                 prepare()
                 start()
+                soundedMs = SystemClock.elapsedRealtime()
             }
-            true
         }
-    } catch (_: IOException) { // такой фразы в записи нет
-        false
+    } catch (_: IOException) {
+        null
     }
 
     private fun read(words: String): Boolean =
