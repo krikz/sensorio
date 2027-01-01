@@ -13,7 +13,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-        versionName = "0.7.$versionCode"
+        versionName = "0.8.$versionCode"
     }
 
     // Подпись общая и открытая: приложение ставят файлом, и новая сборка должна вставать поверх прежней

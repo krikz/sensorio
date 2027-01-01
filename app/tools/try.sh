@@ -110,4 +110,17 @@ grep -o 'text="[^"]*приседани[^"]*"' screens/squats.xml
 grep -q "Четыре приседания" screens/squats.xml
 adb logcat -d > screens/log-squats.txt
 if grep -E "FATAL EXCEPTION" screens/log-squats.txt; then exit 1; fi
-echo "примерка, пример, итог, карман и приседания — живы"
+# обновление: прикинуться первой версией, увидеть настоящий последний выпуск, скачать его — и дойти до вопроса Андроида
+adb shell appops set $name REQUEST_INSTALL_PACKAGES allow
+adb shell am force-stop $name
+adb shell am start -W -n $name/.MainActivity --ei pretend 1
+sleep 8
+shot 11-renewal
+press "Обновить до [0-9.]*"
+for _ in $(seq 30); do
+  sleep 2
+  adb shell dumpsys activity activities | grep -E "ResumedActivity.*packageinstaller" && break
+done
+shot 12-install
+adb shell dumpsys activity activities | grep -qE "ResumedActivity.*packageinstaller"
+echo "примерка, пример, итог, карман, приседания и обновление — живы"

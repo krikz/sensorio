@@ -25,8 +25,10 @@ class MainActivity : ComponentActivity() {
         if (state == null && intent.getBooleanExtra("example", false)) trainer.example()
         setContent {
             val now by trainer.state.collectAsStateWithLifecycle()
+            val news by updater().state.collectAsStateWithLifecycle()
             Screen(
                 now,
+                news,
                 Hands(
                     sport = trainer::sport,
                     front = trainer::front,
@@ -42,10 +44,20 @@ class MainActivity : ComponentActivity() {
                     stop = trainer::stop,
                     example = trainer::example,
                     share = ::share,
+                    renew = updater()::fetch,
                 ),
             )
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        // посреди дороги не отвлекаем; `pretend` - для проверки: прикинуться старой версией
+        val code = intent.getIntExtra("pretend", BuildConfig.VERSION_CODE)
+        if (trainer().state.value.stage == Stage.Idle) updater().look(code)
+    }
+
+    private fun updater() = (application as App).updater
 
     override fun onStop() {
         trainer().search(false)
