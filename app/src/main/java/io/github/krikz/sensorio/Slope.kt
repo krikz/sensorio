@@ -85,8 +85,11 @@ class Slope(whole: List<Spot>) {
         }
     }
 
-    /** «570 м вниз · путь 3,4 км · до 57 км/ч». */
-    fun told(): String = "${drop.toInt()} м вниз · путь ${way(metres)} · до ${(fastest * 3.6f).toInt()} км/ч"
+    /** «570 м вниз · путь 3,4 км · до 57 км/ч»; скорости телефон не знает — без неё. */
+    fun told(): String {
+        val speed = if (fastest < 1) "" else " · до ${(fastest * 3.6f).toInt()} км/ч"
+        return "${drop.toInt()} м вниз · путь ${way(metres)}$speed"
+    }
 
     private companion object {
         const val DRAWN = 240

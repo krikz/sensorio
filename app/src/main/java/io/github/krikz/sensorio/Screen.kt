@@ -240,7 +240,7 @@ private fun Relief(slope: Slope) {
         val unit = size.width / WIDE
         fun at(x: Float, y: Float) = center + Offset(x * unit, y * unit)
         val seen = slope.seen(turn)
-        val tones = slope.spots.map { tone(it.speed / slope.fastest) }
+        val tones = slope.spots.map { tone(it.speed / slope.fastest.coerceAtLeast(1f)) }
         (1 until seen.size).sortedByDescending { seen[it].deep }.forEach { // дальнее — первым
             val (one, next) = seen[it - 1] to seen[it]
             val curtain = Path().apply {

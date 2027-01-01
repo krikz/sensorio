@@ -32,6 +32,8 @@ class SlopeTest {
     fun whereNobodyRodeThereIsNothingToSee() {
         assertNull(track().between(0, 50_000_000)) // стоял
         assertNull(track().between(2_000_000_000, 3_000_000_000))
+        val silent = Track().apply { repeat(99) { passed(it * 1_000_000L, 43 + it * 1e-4, 40.0, 2000f - it, 5f, Float.NaN) } }
+        assertEquals("98 м вниз · путь 1,1 км", silent.between(0, 99_000_000)!!.told()) // скорости телефон не знает
         val lost = Track().apply { repeat(99) { passed(it * 1_000_000L, 43 + it * 1e-4, 40.0, Float.NaN, 5f, 9f) } }
         assertNull(lost.between(0, 99_000_000)) // спутники не говорят высоты
     }
