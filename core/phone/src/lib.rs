@@ -10,7 +10,7 @@ pub mod told;
 mod android;
 
 use sensorio_motion::body::{Mount, Place, Side, PLACES};
-use sensorio_motion::coach::Sport;
+use sensorio_motion::coach::{Sport, RULES};
 use sensorio_motion::fusion::Fusion;
 use sensorio_motion::math::{Quat, Vec3};
 use sensorio_motion::packet::{self, Sample};
@@ -151,6 +151,15 @@ impl Phone {
         self.trainer.already(descents);
     }
 
+    /// Что вышло в прошлом спуске — из его события `descent`, `kept`: «Стоп» между спусками не мешает их сравнить.
+    pub fn before(&mut self, kept: &[u16]) {
+        let mut rules = [(0, 0); RULES];
+        for (rule, pair) in rules.iter_mut().zip(kept.chunks_exact(2)) {
+            *rule = (pair[0], pair[1].min(pair[0]));
+        }
+        self.trainer.before(rules);
+    }
+
     /// Поза для рисунка, °: голень, бедро — левые и правые, таз, грудь, поворот тела в секунду; не видно — NaN.
     pub fn drawn(&self) -> [f32; 7] {
         let pose = self.trainer.pose();
@@ -287,6 +296,16 @@ mod tests {
     ) -> (Phone, Vec<(f32, serde_json::Value)>) {
         let mut phone = Phone::new(Sport::Board, Side::Left);
         phone.go(0);
+        rode(phone, rides, until, metres)
+    }
+
+    /// То же с телефоном, который уже что-то знает.
+    fn rode(
+        mut phone: Phone,
+        rides: &[(f32, f32)],
+        until: f32,
+        metres: impl Fn(f32) -> Option<f32>,
+    ) -> (Phone, Vec<(f32, serde_json::Value)>) {
         let mut told = Vec::new();
         for step in 0..(until * 100.0) as i32 {
             let second = step as f32 / 100.0;
@@ -326,6 +345,27 @@ mod tests {
         assert_eq!((&second["turns"], &second["aloud"]), (&20.into(), &true.into()));
         assert_eq!(runs[3].1["say"], "Двадцать поворотов.");
         assert!(phone.sum_up().is_empty());
+    }
+
+    /// «Стоп» между спусками, и запись новая, — а сравнить всё равно есть с чем: прошлый ядру напомнили.
+    #[test]
+    fn the_last_descent_survives_the_stop() {
+        let (_, told) = ridden(&[(10.0, 90.0)], 400.0, |_| None);
+        let first = only(&told, "descent")[0].1;
+        let kept: Vec<u16> = first["kept"].as_array().unwrap().iter().map(|one| one.as_u64().unwrap() as u16).collect();
+        assert_eq!(kept.len(), 2 * RULES);
+        let arcs = kept.chunks(2).max_by_key(|pair| pair[0]).unwrap();
+        assert!(arcs[0] >= 15 && arcs[0] == arcs[1], "{kept:?}"); // дуги ровные: о них и говорить нечего
+        assert!(!first["say"].as_str().unwrap().contains(" из десяти"), "{first}");
+        let worse: Vec<_> = kept.chunks(2).flat_map(|pair| [pair[0], pair[1] / 3]).collect();
+        let mut phone = Phone::new(Sport::Board, Side::Left);
+        phone.go(0);
+        phone.before(&kept[..1]); // обрезанное не роняет
+        phone.before(&worse);
+        let (_, told) = rode(phone, &[(10.0, 90.0)], 400.0, |_| None);
+        let said = only(&told, "descent")[0].1["say"].as_str().unwrap();
+        println!("{said}");
+        assert!(said.ends_with(" из десяти, а было три."), "{said}");
     }
 
     /// «Стоп» посреди второго отрезка: его самого — молча, в счёт дня, а вслух — весь спуск, и номер у него за день, а не за запись.

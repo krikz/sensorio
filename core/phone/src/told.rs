@@ -100,13 +100,16 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
 }
 
 /// Отрезок или спуск: что о нём сказать, строки на экран, когда он был и сколько в нём поворотов. `aloud` — говорить ли вслух, `sure` — точно
-/// ли это спуск: он ли ехал или потоптался на месте.
+/// ли это спуск: он ли ехал или потоптался на месте. `kept` — по два числа на правило, сколько раз смотрели и сколько вышло: вернуть перед
+/// следующим спуском, [`crate::Phone::before`].
 pub fn ridden(is: &str, run: &Run, say: &str, (aloud, sure): (bool, bool), sport: Sport, front: Side) -> String {
     let (from_us, to_us, turns) = (run.from_us, run.to_us, run.turns());
+    let kept: Vec<_> = run.kept.iter().map(|(seen, good)| format!("{seen},{good}")).collect();
     format!(
         "{{\"is\":\"{is}\",\"aloud\":{aloud},\"sure\":{sure},\"from_us\":{from_us},\"to_us\":{to_us},\"turns\":{turns},\
-         \"say\":\"{say}\",\"rows\":[{}]}}",
-        shown(run, sport, front)
+         \"say\":\"{say}\",\"rows\":[{}],\"kept\":[{}]}}",
+        shown(run, sport, front),
+        kept.join(",")
     )
 }
 

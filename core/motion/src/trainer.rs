@@ -603,6 +603,11 @@ impl Trainer {
         self.descents = descents;
     }
 
+    /// Что вышло в прошлом спуске, если он был ещё до этой записи: правила по порядку таблицы.
+    pub fn before(&mut self, kept: [(u16, u16); RULES]) {
+        self.past = Some(Run { kept, ..Run::default() });
+    }
+
     /// Нынешний спуск вместе с начатым отрезком: который он, всё вместе и прошлый. Ни разу не останавливался — `None`.
     pub fn descent(&self) -> Option<(u16, Run, Option<Run>)> {
         let mut whole = self.whole;

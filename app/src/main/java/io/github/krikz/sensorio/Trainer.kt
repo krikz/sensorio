@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -228,7 +229,10 @@ class Trainer(private val context: Context) {
     /** Примерка или дорога — ядру, в запись и на экран. */
     private fun start(stage: Stage) {
         if (stage == Stage.Fitting) Core.fit(core, worn) else Core.go(core, worn)
-        if (example == null) Core.already(core, screen.value.day.on(LocalDate.now()).done)
+        if (example == null) {
+            Core.already(core, screen.value.day.on(LocalDate.now()).done)
+            past()?.let { Core.before(core, it) }
+        }
         record?.began(nowUs(), "${if (stage == Stage.Fitting) "fit" else "go"} $worn")
         screen.update { it.copy(stage = stage, said = "") }
     }
@@ -503,7 +507,10 @@ class Trainer(private val context: Context) {
                 val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) }, slope)
                 screen.update { it.copy(report = report, turns = emptyList()) }
                 if (told.getBoolean("aloud")) voice.say(report.say) // на «Стоп» — только весь спуск, без последнего куска
-                if (example == null) today(told, slope, stopped)
+                if (example == null) {
+                    today(told, slope, stopped)
+                    if (told.getString("is") == "descent") remember(told.getJSONArray("kept"))
+                }
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
             "fitted" -> {
@@ -540,6 +547,13 @@ class Trainer(private val context: Context) {
         saved.edit().putString("day", now.saved()).apply()
         Core.already(core, now.done)
     }
+
+    /** Что вышло в прошлом спуске, у каждого спорта своё: с ним сравнят следующий, сегодня или через неделю. */
+    private fun remember(kept: JSONArray) =
+        saved.edit().putString("past ${screen.value.sport}", List(kept.length()) { kept.getInt(it) }.joinToString(" ")).apply()
+
+    private fun past(): IntArray? =
+        saved.getString("past ${screen.value.sport}", null)?.split(" ")?.mapNotNull { it.toIntOrNull() }?.toIntArray()
 
     private fun speak(words: String) {
         screen.update { it.copy(said = words) }
