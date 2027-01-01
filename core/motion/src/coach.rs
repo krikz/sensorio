@@ -251,6 +251,14 @@ impl Coach {
         Coach { rules, tallies: [Tally::default(); RULES], focus: None, said_us: -QUIET_US, asked_us: -SAME_US }
     }
 
+    /// Постоял и поехал дальше, а спуск всё тот же: что выходит, считаем заново, а сколько раз просили — помним.
+    pub fn onward(&mut self) {
+        self.focus = None;
+        for tally in &mut self.tallies {
+            *tally = Tally { asked: tally.asked, ..Tally::default() };
+        }
+    }
+
     /// Можно ли сказать что-то кроме правил: молчим ли уже столько. Можно — значит, уже говорят.
     pub fn quiet(&mut self, at_us: i64, for_us: i64) -> bool {
         let quiet = at_us - self.said_us >= for_us;
@@ -392,6 +400,20 @@ mod tests {
         let asked = said.iter().flatten().filter(|words| **words == BOARD[0].ask).count();
         assert_eq!(asked, usize::from(TRIES), "{said:?}");
         assert!(said[40..].iter().all(Option::is_none), "{said:?}");
+    }
+
+    #[test]
+    fn a_stop_halfway_does_not_start_the_asking_over() {
+        let mut coach = Coach::new(Sport::Board);
+        let mut asked = 0;
+        for number in 0..60 {
+            if number % 20 == 19 {
+                coach.onward();
+                assert_eq!(coach.tallies()[0].seen, 0);
+            }
+            asked += coach.look(number * 4_000_000, &[When::Heel, When::Turn], &heel(10.0)).iter().count();
+        }
+        assert_eq!(asked, usize::from(TRIES));
     }
 
     #[test]

@@ -109,8 +109,10 @@ pub enum Event {
     Turn(Turn, Marks),
     /// Было приседание: которое по счёту и что в самом низу.
     Rep(u16, Marks),
-    /// Спуск кончился: человек давно едет прямо или стоит.
+    /// Отрезок кончился: человек остановился или давно едет прямо.
     Run(Run),
+    /// Спуск кончился: человек давно не едет — он на подъёмнике. Который по счёту, из скольких отрезков и всё вместе.
+    Descent(u16, u16, Run),
     /// Примерка этого датчика не вышла; остальные ждут.
     Misfit(Place, Misfit),
     /// Примерка кончилась, можно ехать — без этих: их не слышно или так и не поняли.
@@ -122,7 +124,8 @@ pub enum Event {
     Back(Place),
 }
 
-/// Спуск: сколько поворотов в каждую сторону и сколько они длились. В зале — подход: сколько приседаний.
+/// Отрезок спуска до остановки — или весь спуск: сколько поворотов в каждую сторону и сколько они длились. В зале — подход: сколько
+/// приседаний.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Run {
     pub from_us: i64,
@@ -154,7 +157,36 @@ pub struct Arcs {
     pub lean: Option<f32>,
 }
 
+impl Arcs {
+    fn join(&mut self, next: Arcs) {
+        let (mine, theirs) = (f32::from(self.count), f32::from(next.count));
+        self.lean = match (self.lean, next.lean) {
+            (Some(one), Some(other)) => Some((one * mine + other * theirs) / (mine + theirs)),
+            (one, other) => one.or(other),
+        };
+        (self.count, self.seconds, self.rough) =
+            (self.count + next.count, self.seconds + next.seconds, self.rough + next.rough);
+    }
+}
+
 impl Run {
+    /// Следующий отрезок того же спуска — к прошлым.
+    fn join(&mut self, next: &Run) {
+        if self.turns() == 0 {
+            *self = *next;
+            return;
+        }
+        self.to_us = next.to_us;
+        self.left.join(next.left);
+        self.right.join(next.right);
+        (self.swaps, self.astray) = (self.swaps + next.swaps, self.astray + next.astray);
+        self.chain = self.chain.max(next.chain);
+        self.drop_m = self.drop_m.zip(next.drop_m).map(|(one, other)| one + other).or(self.drop_m).or(next.drop_m);
+        for ((seen, good), next) in self.kept.iter_mut().zip(next.kept) {
+            (*seen, *good) = (*seen + next.0, *good + next.1);
+        }
+    }
+
     pub fn turns(&self) -> u16 {
         self.left.count + self.right.count
     }
@@ -234,6 +266,10 @@ const EASE_S: f32 = 0.1;
 /// было.
 const OVER_US: i64 = 12_000_000;
 const RUN_TURNS: u16 = 4;
+/// Спуск — от подъёмника до подъёмника: не ехал столько — он уже наверх едет, мкс. В живых записях на склоне стоят до двух с половиной
+/// минут, а подъём с очередью занимает от семи. Есть барометр — видно и сразу: поднялся на столько метров.
+const LIFT_US: i64 = 240_000_000;
+const LIFT_M: f32 = 20.0;
 /// Столько поворотов подряд, то туда, то сюда, бывает только на спуске.
 const CHAIN: u16 = 10;
 /// Завал — число, только когда он ходит вместе с поворотом хотя бы настолько ровно. А качается шире стольких градусов, да не в
@@ -275,13 +311,20 @@ pub struct Trainer {
     easing: [Smooth; MARKS],
     /// Числа в глубине нынешнего движения.
     deepest: Marks,
-    /// Прошлый поворот, сколько их уже подряд без перерыва — то туда, то сюда, — и нынешний спуск.
+    /// Прошлый поворот, сколько их уже подряд без перерыва — то туда, то сюда, — и нынешний отрезок.
     last: Option<Turn>,
     chain: u16,
     run: Run,
+    /// Отрезки нынешнего спуска вместе, сколько их, который это спуск и когда человек ехал последний раз.
+    whole: Run,
+    parts: u16,
+    descents: u16,
+    rode_us: i64,
     /// Высота по барометру телефона — и с какой начат спуск, м.
     height: Height,
     top_m: Option<f32>,
+    /// Ниже этого он за спуск не был, м.
+    low_m: Option<f32>,
     /// Кто говорит за всё тело и насколько оно завалилось в поворот; когда это было видно последний раз.
     middle: Option<Place>,
     sway: Sway,
@@ -333,8 +376,13 @@ impl Trainer {
             last: None,
             chain: 0,
             run: Run::default(),
+            whole: Run::default(),
+            parts: 0,
+            descents: 0,
+            rode_us: i64::MIN / 2,
             height: Height::default(),
             top_m: None,
+            low_m: None,
             middle: None,
             sway: Sway::default(),
             wobble: Wobble::default(),
@@ -415,7 +463,8 @@ impl Trainer {
         self.expect(worn);
         self.turns = None;
         (self.reps, self.lowest, self.halves) = (Reps::default(), [0.0; 2], 0);
-        self.again();
+        (self.whole, self.parts, self.descents) = (Run::default(), 0, 0);
+        (self.last, self.run, self.coach) = (None, Run::default(), self.fresh());
         if self.by_phone() {
             self.fittings = [Fitting::default(); PLACES];
             (self.calm_us, self.levelled) = (None, false);
@@ -428,20 +477,32 @@ impl Trainer {
         self.sport == Sport::Squat && THIGHS.iter().all(|&place| self.mounts[place as usize].is_none())
     }
 
-    /// Новый спуск — с чистого листа.
-    fn again(&mut self) {
-        self.last = None;
-        self.run = Run::default();
-        self.coach = if self.watched { Coach::by(SQUAT_SEEN) } else { Coach::new(self.sport) };
+    /// Тренер, который ещё ничего не просил.
+    fn fresh(&self) -> Coach {
+        if self.watched {
+            Coach::by(SQUAT_SEEN)
+        } else {
+            Coach::new(self.sport)
+        }
     }
 
-    /// Нынешний спуск, даже если он ещё не кончился.
+    /// Нынешний отрезок, даже если он ещё не кончился.
     pub fn summary(&self) -> Run {
         let mut run = Run { by_phone: self.by_phone(), ..self.run };
         for (kept, tally) in run.kept.iter_mut().zip(self.coach.tallies()) {
             *kept = (tally.seen, tally.good);
         }
         run
+    }
+
+    /// Нынешний спуск вместе с начатым отрезком: который он, из скольких отрезков и всё вместе. Ни разу не останавливался — `None`.
+    pub fn descent(&self) -> Option<(u16, u16, Run)> {
+        let (mut whole, mut parts) = (self.whole, self.parts);
+        if self.descends() {
+            whole.join(&self.summary());
+            parts += 1;
+        }
+        (self.parts > 0).then_some((self.descents + 1, parts, whole))
     }
 
     /// Как сидят датчики: сохранить и вернуть завтра, если их не снимали.
@@ -726,6 +787,7 @@ impl Trainer {
         if over {
             self.over(tell);
         }
+        self.lifted(at_us, slides, tell);
         match self.rides(at_us) {
             Slides::No => {
                 self.early = [None; EARLY];
@@ -785,7 +847,7 @@ impl Trainer {
         let lean = marks[Mark::Lean as usize].filter(|lean| *lean > 0.0);
         let leans = lean.zip(core::mem::replace(&mut self.last_lean, lean)).filter(|_| linked.is_some());
         marks[Mark::LeanShare as usize] = leans.map(|(now, last)| 100.0 * now / last);
-        self.last = Some(turn);
+        (self.last, self.rode_us) = (Some(turn), at_us);
         if self.run.turns() == 0 {
             self.top_m = self.height.before();
         }
@@ -815,13 +877,40 @@ impl Trainer {
         self.run.sure() && !astray
     }
 
-    /// Спуск кончился — если он был.
+    /// Отрезок кончился — если он был.
     fn over(&mut self, tell: &mut dyn FnMut(Event)) {
         if self.descends() {
-            tell(Event::Run(self.summary()));
+            let run = self.summary();
+            self.whole.join(&run);
+            self.parts += 1;
+            tell(Event::Run(run));
         }
         if self.run.turns() > 0 {
-            self.again();
+            (self.last, self.run) = (None, Run::default());
+            if self.parts > 0 {
+                self.coach.onward();
+            } else {
+                self.coach = self.fresh();
+            }
+        }
+    }
+
+    /// Не на подъёмнике ли уже: давно не едет или поднялся. Тогда спуск кончился, и следующий отрезок — уже другого спуска.
+    fn lifted(&mut self, at_us: i64, slides: Option<Slides>, tell: &mut dyn FnMut(Event)) {
+        let now_m = self.height.now();
+        if slides == Some(Slides::Yes) && self.height.sinks() != Some(false) {
+            self.rode_us = at_us;
+        }
+        if self.parts == 0 {
+            self.low_m = now_m;
+            return;
+        }
+        self.low_m = self.low_m.zip(now_m).map(|(low, now)| low.min(now));
+        let climbed = self.low_m.zip(now_m).is_some_and(|(low, now)| now - low > LIFT_M);
+        if climbed || at_us - self.rode_us >= LIFT_US {
+            self.descents += 1;
+            tell(Event::Descent(self.descents, self.parts, core::mem::take(&mut self.whole)));
+            (self.parts, self.coach) = (0, self.fresh());
         }
     }
 

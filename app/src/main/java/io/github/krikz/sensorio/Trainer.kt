@@ -431,11 +431,11 @@ class Trainer(private val context: Context) {
                 screen.update { it.copy(reps = told.getInt("count")) }
                 voice.say(told.getString("say"))
             }
-            "run" -> {
+            "run", "descent" -> {
                 val rows = told.getJSONArray("rows")
                 val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) })
                 screen.update { it.copy(report = report, turns = emptyList()) }
-                voice.say(report.say)
+                if (told.optBoolean("aloud", true)) voice.say(report.say) // спуск без остановок он уже слышал
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
             "fitted" -> {
