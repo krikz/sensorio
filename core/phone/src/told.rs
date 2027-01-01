@@ -68,10 +68,9 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             let say = if *count == 1 { "Раз".into() } else { in_words(u32::from(*count)) };
             format!("{{\"is\":\"rep\",\"count\":{count},\"say\":\"{say}\",\"marks\":{}}}", marks_json(marks))
         }
-        Event::Run(run) => ridden("run", run, &spoken(run, sport, front), (true, true), sport, front),
-        Event::Descent(number, parts, run) => {
-            // спуск из одного отрезка человек только что слышал
-            ridden("descent", run, &descended(*number, run, sport, front), (*parts > 1, true), sport, front)
+        Event::Run(run) => ridden("run", run, &spoken(run, sport), (true, true), sport, front),
+        Event::Descent(number, run) => {
+            ridden("descent", run, &descended(*number, run, sport, front), (true, true), sport, front)
         }
         Event::Misfit(place, why) => {
             let why = match why {
@@ -222,12 +221,19 @@ pub fn descended(number: u16, run: &Run, sport: Sport, front: Side) -> String {
     format!("{} спуск: {}{lasted}.{}", nth(number), turned(run).to_lowercase(), details(run, sport, front))
 }
 
-/// Итог отрезка — сказать в наушник на остановке: сколько, какие дуги, где трясёт и над чем работать.
-pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
+/// Итог отрезка — сказать в наушник на остановке: сколько поворотов и одно, что выходит хуже всего. Остальное — на экране, а вслух — в конце спуска:
+/// на подъёмнике есть когда слушать.
+pub fn spoken(run: &Run, sport: Sport) -> String {
     if sport == Sport::Squat {
         return set(run);
     }
-    format!("{}.{}", turned(run), details(run, sport, front))
+    let worst = worst(run, sport).filter(|(_, seen, good)| f32::from(*good) < FINE * f32::from(*seen));
+    let weak = worst.map_or(String::new(), |(name, seen, good)| {
+        let mut letters = name.chars();
+        let name: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+        format!(" {name} — {good} из {seen}.")
+    });
+    format!("{}.{weak}", turned(run))
 }
 
 /// Какие дуги, где трясёт и над чем работать.
@@ -264,16 +270,20 @@ fn details(run: &Run, sport: Sport, front: Side) -> String {
             said += &format!(" Завал {one:.0} и {other} {}.", counted(other, "градус", "градуса", "градусов"));
         }
     }
-    let worst = sport
-        .rules()
-        .iter()
-        .zip(run.kept)
-        .filter(|(_, (seen, good))| *seen >= 3 && good * 2 < *seen)
-        .min_by_key(|(_, (seen, good))| u32::from(*good) * 100 / u32::from(*seen));
-    if let Some((rule, (seen, good))) = worst {
-        said += &format!(" Над чем работать: {} — вышло {good} из {seen}.", rule.name);
+    if let Some((name, seen, good)) = worst(run, sport).filter(|(_, seen, good)| good * 2 < *seen) {
+        said += &format!(" Над чем работать: {name} — вышло {good} из {seen}.");
     }
     said
+}
+
+/// Девять раз из десяти — уже хорошо, и говорить об этом незачем.
+const FINE: f32 = 0.9;
+
+/// Правило, которое выходит реже всех: как зовут, сколько раз смотрели и сколько вышло.
+fn worst(run: &Run, sport: Sport) -> Option<(&'static str, u16, u16)> {
+    let looked = sport.rules().iter().zip(run.kept).filter(|(_, (seen, _))| *seen >= 3);
+    let (rule, (seen, good)) = looked.min_by_key(|(_, (seen, good))| u32::from(*good) * 100 / u32::from(*seen))?;
+    Some((rule.name, seen, good))
 }
 
 /// Итог подхода: сколько присел и сколько раз — до низа. Телефон в кармане низа не знает, и сравнивает приседания между собой.
@@ -358,23 +368,14 @@ mod tests {
 
     #[test]
     fn a_run_is_told_in_plain_words() {
-        assert_eq!(
-            spoken(&run(), Sport::Board, Side::Left),
-            "Четырнадцать поворотов. На пятках дуга 2,1 секунды, на носках — 1,4 секунды. \
-             Над чем работать: колени на пятках — вышло 2 из 7."
-        );
-        assert_eq!(
-            spoken(
-                &Run {
-                    left: Arcs { rough: 0.9, ..arcs(2, 4.0) },
-                    right: Arcs { rough: 0.1, ..arcs(1, 1.0) },
-                    ..Run::default()
-                },
-                Sport::Ski,
-                Side::Left
-            ),
-            "Три поворота. Влево дуга 2 секунды, вправо — 1 секунда."
-        );
+        assert_eq!(spoken(&run(), Sport::Board), "Четырнадцать поворотов. Колени на пятках — 2 из 7.");
+        let brief = Run {
+            left: Arcs { rough: 0.9, ..arcs(2, 4.0) },
+            right: Arcs { rough: 0.1, ..arcs(1, 1.0) },
+            ..Run::default()
+        };
+        assert_eq!(spoken(&brief, Sport::Ski), "Три поворота.");
+        assert_eq!(details(&brief, Sport::Ski, Side::Left), " Влево дуга 2 секунды, вправо — 1 секунда.");
     }
 
     #[test]
@@ -392,18 +393,13 @@ mod tests {
             ["Первый спуск", "Двадцатый спуск", "21-й спуск"]
                 .map(|one| format!("{one}: ноль поворотов, вниз на 61 метр."))
         );
-        let aloud = [1, 3].map(|parts| {
-            let line = json(&Event::Descent(1, parts, run), Sport::Board, Side::Left);
-            serde_json::from_str::<serde_json::Value>(&line).unwrap()["aloud"].as_bool().unwrap()
-        });
-        assert_eq!(aloud, [false, true]);
     }
 
     #[test]
     fn a_sensor_on_the_board_tells_the_edge() {
         let on = |edge, angle| Arcs { edge: mean(edge), angle: mean(angle), ..arcs(7, 10.5) };
         let run = Run { left: on(41.0, 3.8), right: on(46.0, 11.0), ..Run::default() };
-        let told = spoken(&run, Sport::Board, Side::Left);
+        let told = details(&run, Sport::Board, Side::Left);
         assert!(told.ends_with(" на носках — 1,5 секунды. Кант на пятках 41°, на носках 46°."), "{told}");
         assert_eq!(
             leans(&run, Sport::Board, Side::Left).collect::<Vec<_>>(),
@@ -415,9 +411,9 @@ mod tests {
     fn a_rough_side_is_named() {
         let told = [1.8, 2.2, 2.8, 4.0].map(|rough| {
             let rows = [rough, 1.4].map(|rough| Arcs { rough, ..arcs(7, 10.5) });
-            spoken(&Run { left: rows[0], right: rows[1], ..Run::default() }, Sport::Board, Side::Left)
+            details(&Run { left: rows[0], right: rows[1], ..Run::default() }, Sport::Board, Side::Left)
         });
-        let plain = "Четырнадцать поворотов. На пятках дуга 1,5 секунды, на носках — 1,5 секунды.";
+        let plain = " На пятках дуга 1,5 секунды, на носках — 1,5 секунды.";
         assert_eq!(told[0], plain);
         assert_eq!(told[1], format!("{plain} На пятках трясёт в полтора раза сильнее."));
         assert_eq!(told[2], format!("{plain} На пятках трясёт вдвое сильнее."));
@@ -432,7 +428,7 @@ mod tests {
         assert_eq!(told(Sport::Board, Side::Left), ["завал на пятках: 32°", "завал на носках: 27°"]);
         assert_eq!(told(Sport::Board, Side::Right), ["завал на пятках: 27°", "завал на носках: 32°"]);
         assert_eq!(told(Sport::Ski, Side::Left), ["завал влево: 32°", "завал вправо: 27°"]);
-        let said = spoken(&run, Sport::Board, Side::Right);
+        let said = details(&run, Sport::Board, Side::Right);
         assert!(said.contains("на носках — 2,1 секунды. Завал 27 и 32 градуса. Над чем"), "{said}");
     }
 
@@ -440,14 +436,14 @@ mod tests {
     fn a_set_of_squats_is_told_too() {
         let mut run = Run { reps: 12, ..Run::default() };
         run.kept[1] = (12, 12);
-        assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Все до низа.");
+        assert_eq!(spoken(&run, Sport::Squat), "Двенадцать приседаний. Все до низа.");
         run.kept[1] = (12, 9);
-        assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. До низа — 9 из 12.");
+        assert_eq!(spoken(&run, Sport::Squat), "Двенадцать приседаний. До низа — 9 из 12.");
         run.by_phone = true;
-        assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Мельче остальных — 3 из 12.");
+        assert_eq!(spoken(&run, Sport::Squat), "Двенадцать приседаний. Мельче остальных — 3 из 12.");
         run.kept[1] = (12, 12);
-        assert_eq!(spoken(&run, Sport::Squat, Side::Left), "Двенадцать приседаний. Все одной глубины.");
-        let told = [1, 11, 21].map(|reps| spoken(&Run { reps, ..Run::default() }, Sport::Squat, Side::Left));
+        assert_eq!(spoken(&run, Sport::Squat), "Двенадцать приседаний. Все одной глубины.");
+        let told = [1, 11, 21].map(|reps| spoken(&Run { reps, ..Run::default() }, Sport::Squat));
         assert_eq!(told, ["Одно приседание.", "Одиннадцать приседаний.", "Двадцать одно приседание."]);
         assert!(json(&Event::Rep(1, Default::default()), Sport::Squat, Side::Left).contains("\"say\":\"Раз\""));
         assert!(
@@ -480,7 +476,7 @@ mod tests {
         for event in [
             Event::Say("Ниже."),
             Event::Run(run()),
-            Event::Descent(2, 3, run()),
+            Event::Descent(2, run()),
             Event::Fitted { without: [true; PLACES] },
             Event::Gone(Place::LeftArm),
             Event::Back(Place::LeftArm),
