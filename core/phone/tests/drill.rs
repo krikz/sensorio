@@ -140,5 +140,5 @@ fn without_a_choice_or_a_view_of_the_knee_nothing_is_judged() {
     assert!(told.iter().all(|(_, event)| event["is"] != "turn" || event["good"].is_null()));
     let (good, bad, said, summary) = heard(&Rider { place: Place::Chest, ..gets_up }.rides(Some(Drill::Up)));
     assert!((good, bad) == (0, 0) && said.is_empty(), "{good} {bad} {said:?}");
-    assert!(summary.ends_with(" Колена не вижу: телефон — в карман штанов."), "{summary}");
+    assert!(summary.ends_with(" Ног не вижу: телефон — в карман штанов."), "{summary}");
 }

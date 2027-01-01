@@ -62,16 +62,16 @@ pub enum Mark {
     Slip,
     /// Ширина дуги, м: радиус, в среднем за неё.
     Radius,
+    /// Таз восьмёркой: насколько бедро подалось к носу в начале дуги и к хвосту к её концу, °.
+    Eight,
 }
 
-pub const MARKS: usize = 16;
+pub const MARKS: usize = 17;
 
 impl Mark {
-    /// Число всей дуги, а не позы в её глубине.
+    /// Число всей дуги, а не позы в её глубине: такие стоят в конце.
     fn of_arc(self) -> bool {
-        const ARC: [Mark; 7] =
-            [Mark::Arc, Mark::Rough, Mark::Lean, Mark::LeanShare, Mark::Bend, Mark::Slip, Mark::Radius];
-        ARC.contains(&self)
+        self as usize >= Mark::Arc as usize && self != Mark::Angle
     }
 }
 
@@ -95,6 +95,7 @@ const ALL: [Mark; MARKS] = [
     Mark::Bend,
     Mark::Slip,
     Mark::Radius,
+    Mark::Eight,
 ];
 
 /// Все числа позы. `front` — какая нога впереди на доске.
@@ -231,6 +232,17 @@ pub const HEELS: &[Rule] = &[rule(
     "Вот, не трясёт.",
 )];
 
+/// Горизонтальная работа: таз ходит восьмёркой, вбок — с канта на кант, вдоль доски — к носу и к хвосту за каждую дугу. Понемногу так выходит само,
+/// на три с половиной градуса; порог — чуть дальше, на пробу.
+pub const EIGHT: &[Rule] = &[rule(
+    "таз восьмёркой",
+    When::Turn,
+    Mark::Eight,
+    Need::AtLeast(5.0),
+    "Вошёл в дугу — таз вперёд.",
+    "Вот, восьмёрка.",
+)];
+
 /// Разгрузка вверх и вниз. Ездок, который на смене канта разгибает колено на тридцать градусов, даёт на телефоне 18, на сорок пять — 26; а сами собой
 /// ноги за день на склоне дальше двенадцати ходили раз из десяти. Нарочно это ещё никто не показывал (#53): порог — на пробу.
 pub const UP: &[Rule] = &[rule(
@@ -251,7 +263,7 @@ pub const DOWN: &[Rule] = &[rule(
 )];
 
 /// Карвинг: доску не крутят, она режет дугу сама, не шире своего выреза, — у обычной он метров восемь-девять, и ещё немного уходит на смену канта.
-/// За день обычного катания так выходила одна дуга из двенадцати. Чистую нитку от лёгкого подскальзывания телефон не отличает. Нужны спутники.
+/// За день обычного катания так выходила одна дуга из десяти. Чистую нитку от лёгкого подскальзывания телефон не отличает. Нужны спутники.
 pub const CARVE: &[Rule] = &[
     rule(
         "доска ведёт",
@@ -261,14 +273,7 @@ pub const CARVE: &[Rule] = &[
         "Не крути доску. Ляг и жди.",
         "Ведёт, не скользит.",
     ),
-    rule(
-        "дуга по вырезу",
-        When::Turn,
-        Mark::Radius,
-        Need::AtMost(11.0),
-        "Ложись на кант глубже.",
-        "Вот, по вырезу.",
-    ),
+    rule("дуга по вырезу", When::Turn, Mark::Radius, Need::AtMost(11.0), "Ложись на кант глубже.", "Вот, по вырезу."),
 ];
 
 /// Правил ни в одной таблице не больше.
@@ -278,17 +283,19 @@ pub const RULES: usize = 10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drill {
     Heels,
+    Eight,
     Up,
     Down,
     Carve,
 }
 
 impl Drill {
-    pub const ALL: [Drill; 4] = [Drill::Heels, Drill::Up, Drill::Down, Drill::Carve];
+    pub const ALL: [Drill; 5] = [Drill::Heels, Drill::Eight, Drill::Up, Drill::Down, Drill::Carve];
 
     pub fn name(self) -> &'static str {
         match self {
             Drill::Heels => "мягкий вход на пятки",
+            Drill::Eight => "таз восьмёркой",
             Drill::Up => "разгрузка вверх",
             Drill::Down => "разгрузка вниз",
             Drill::Carve => "карвинг",
@@ -298,6 +305,7 @@ impl Drill {
     pub fn rules(self) -> &'static [Rule] {
         match self {
             Drill::Heels => HEELS,
+            Drill::Eight => EIGHT,
             Drill::Up => UP,
             Drill::Down => DOWN,
             Drill::Carve => CARVE,

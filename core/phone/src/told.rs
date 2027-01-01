@@ -293,7 +293,7 @@ fn came(name: &str, (seen, good): (u16, u16)) -> String {
 /// Оттачивал, дуг хватает, а судить не по чему: почему.
 fn blind(run: &Run) -> &'static str {
     match run.drill.filter(|_| run.kept[0].0 == 0 && run.turns() >= LINKED) {
-        Some(Drill::Up | Drill::Down) => " Колена не вижу: телефон — в карман штанов.",
+        Some(Drill::Eight | Drill::Up | Drill::Down) => " Ног не вижу: телефон — в карман штанов.",
         Some(Drill::Carve) => " Пути не вижу: спутников не слышно.",
         Some(Drill::Heels) | None => "",
     }

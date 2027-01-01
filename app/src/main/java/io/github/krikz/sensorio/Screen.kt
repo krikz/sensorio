@@ -140,7 +140,12 @@ private fun Ready(now: State, hands: Hands) {
         val pocket = if (now.pocket == Pocket.Hands) Pocket.Hands else Pocket.Hip
         Named("Телефон") { Choice(listOf(Pocket.Hip, Pocket.Hands), pocket, { it.title }, hands.pocket) }
     } else {
-        Named("Телефон") { Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket) }
+        Named("Телефон") {
+            Choice(Pocket.entries, now.pocket, { it.title }, hands.pocket)
+            if (now.sport == Sport.Board && now.pocket == Pocket.Chest && (now.show || now.drill.legs)) {
+                Words("С груди ног не видно: положи телефон в карман штанов", Berry, 15.sp)
+            }
+        }
         if (now.sport == Sport.Board && now.pocket != Pocket.Hands) {
             Named("Оттачиваем") {
                 Choice(Drill.entries, now.drill, { it.title }, hands.drill)
@@ -149,9 +154,6 @@ private fun Ready(now: State, hands: Hands) {
             val kinds = "вверх, вниз, карвинг, восьмёрка"
             val asked = if (now.show) "Попрошу показать: $kinds. Не надо" else "Показать тренеру повороты: $kinds"
             Words(asked, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.show(!now.show) }.padding(vertical = 6.dp))
-            if (now.pocket == Pocket.Chest && (now.show || now.drill.knee)) {
-                Words("С груди колена не видно: положи телефон в карман штанов", Berry, 15.sp)
-            }
         }
         val words = if (now.mapped) "Путь записываю, для карты спуска. Не надо" else "Записывать путь, для карты спуска"
         Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.mapped(!now.mapped) }.padding(vertical = 6.dp))
@@ -485,16 +487,19 @@ private fun Named(name: String, inside: @Composable () -> Unit) {
 
 @Composable
 private fun <T> Choice(all: List<T>, chosen: T, name: (T) -> String, choose: (T) -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Plate)) {
-        all.forEach { one ->
-            val on = one == chosen
-            Box(
-                Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (on) Sun else Plate)
-                    .clickable(role = Role.RadioButton) { choose(one) }.padding(vertical = 14.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                val size = if (all.size > 4) 15.sp else 17.sp // «карвинг» впятером на одной строке
-                Words(name(one), if (on) Ink else Snow, size, weight = if (on) FontWeight.Bold else FontWeight.Normal)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Plate)) {
+        all.chunked(if (all.size > 4) 3 else all.size).forEach { row ->
+            Row(Modifier.fillMaxWidth()) {
+                row.forEach { one ->
+                    val on = one == chosen
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (on) Sun else Plate)
+                            .clickable(role = Role.RadioButton) { choose(one) }.padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Words(name(one), if (on) Ink else Snow, 17.sp, weight = if (on) FontWeight.Bold else FontWeight.Normal)
+                    }
+                }
             }
         }
     }

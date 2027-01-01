@@ -58,7 +58,7 @@ press вверх
 sleep 1
 shot 7-drill
 words drill
-grep -q "С груди колена не видно" screens/drill.xml # телефон-то на груди
+grep -q "С груди ног не видно" screens/drill.xml # телефон-то на груди
 press пятки
 press "Показать тренеру[^\"]*" # карвинг видно со спутниками: путь включится сам
 sleep 1

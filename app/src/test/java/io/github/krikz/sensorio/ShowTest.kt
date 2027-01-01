@@ -17,8 +17,8 @@ class ShowTest {
         assertEquals(listOf("Вижу, приседаешь.", Kind.Carve.ask), show.stood())
         assertEquals(listOf(Show.DONE), show.ride(12, false)) // о карвинге судить не берётся
         assertEquals(listOf(Kind.Eight.ask), show.stood())
-        assertEquals(listOf(Show.DONE), show.ride(12, null)) // а о восьмёрке — ещё не умеет
-        assertEquals(listOf(Show.THANKS), show.stood())
+        assertEquals(listOf(Show.DONE), show.ride(12))
+        assertEquals(listOf(Kind.Eight.seen, Show.THANKS), show.stood())
         assertNull(show.kind)
     }
 
