@@ -238,7 +238,7 @@ pub const EIGHT: &[Rule] = &[rule(
     "таз восьмёркой",
     When::Turn,
     Mark::Eight,
-    Need::AtLeast(5.0),
+    Need::AtLeast(4.5),
     "Вошёл в дугу — таз вперёд.",
     "Вот, восьмёрка.",
 )];
