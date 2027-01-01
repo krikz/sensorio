@@ -50,7 +50,7 @@ def name(words: str) -> str:
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     wanted = {name(words): words for words in phrases()}
-    there = {path.name for path in VOICE.glob("*.ogg")}
+    there = {path.name for path in VOICE.iterdir()}  # и чужого тут быть не должно: всё это едет в телефон
     missing = [words for file, words in wanted.items() if file not in there]
     if "--missing" in sys.argv:
         print("\n".join(missing))

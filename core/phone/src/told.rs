@@ -86,7 +86,7 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
         }
         Event::Run(run) => ridden("run", run, &spoken(run, sport), (true, true), sport, front),
         Event::Descent(number, run, past) => {
-            let say = descended(*number, run, sport, front) + &compared(run, past.as_ref(), sport);
+            let say = descended(*number, run, sport, front) + &compared(run, past.as_ref(), sport) + weaker(run);
             ridden("descent", run, &say, (true, true), sport, front)
         }
         Event::Misfit(place, why) => {
@@ -282,7 +282,18 @@ pub fn spoken(run: &Run, sport: Sport) -> String {
     // что оттачивал — говорим всегда: за тем и ехал
     let worst = worst(run, sport).filter(|(_, kept)| run.drill.is_some() || !fine(*kept));
     let weak = worst.map_or_else(|| blind(run).into(), |(at, kept)| came(run.name(sport, at), kept));
-    format!("{}.{weak}", turned(run))
+    format!("{}.{weak}{}", turned(run), weaker(run))
+}
+
+/// С какой стороны то, что он оттачивает, выходит реже, — если заметно и дуг хватает, чтобы судить.
+fn weaker(run: &Run) -> &'static str {
+    let [heels, toes] =
+        [1, 2].map(|at| run.kept[at]).map(|(seen, good)| (seen >= ENOUGH).then(|| f32::from(good) / f32::from(seen)));
+    match heels.zip(toes).filter(|_| run.drill.is_some()) {
+        Some((heels, toes)) if heels + 0.2 <= toes => " На пятках реже.",
+        Some((heels, toes)) if toes + 0.2 <= heels => " На носках реже.",
+        _ => "",
+    }
 }
 
 /// « Разгрузка вверх — 9 из 12.»
@@ -382,7 +393,7 @@ const ENOUGH: u16 = 8;
 
 /// Правило, которое выходит реже всех: какое по счёту, сколько раз смотрели и сколько вышло.
 fn worst(run: &Run, sport: Sport) -> Option<(usize, (u16, u16))> {
-    let kept = run.kept.into_iter().take(sport.rules().len());
+    let kept = run.kept.into_iter().take(if run.drill.is_some() { 1 } else { sport.rules().len() });
     let looked = kept.enumerate().filter(|(_, (seen, _))| *seen >= 3);
     looked.min_by_key(|(_, (seen, good))| u32::from(*good) * 100 / u32::from(*seen))
 }
@@ -441,12 +452,13 @@ fn leans(run: &Run, sport: Sport, front: Side) -> impl Iterator<Item = String> {
     })
 }
 
-/// Итог по правилам — строками на экран.
+/// Итог по правилам — строками на экран. Оттачивал одно — оно и порознь, на пятках и на носках.
 fn rows(run: &Run, sport: Sport) -> impl Iterator<Item = String> + '_ {
     let rules = sport.rules().iter().enumerate();
     // завал — градусами, ниже
     let shown = rules.filter(|(_, rule)| run.drill.is_some() || rule.mark != Mark::LeanShare).map(|(at, _)| at);
-    shown.filter(|at| run.kept[*at].0 > 0).map(move |at| {
+    let apart = run.drill.is_none() || run.kept[1].0 > 0 && run.kept[2].0 > 0;
+    shown.filter(move |at| run.kept[*at].0 > 0 && (*at == 0 || apart)).map(move |at| {
         let (seen, good) = run.kept[at];
         format!("{}: {good} из {seen}", run.name(sport, at))
     })
@@ -554,6 +566,29 @@ mod tests {
             "60 поворотов. Пути не вижу: спутников не слышно."
         );
         assert_eq!(rows(&with(up, (60, 41)), Sport::Board).collect::<Vec<_>>(), ["разгрузка вверх: 41 из 60"]);
+    }
+
+    /// Одной стороне даётся хуже — скажет, какой; поровну или дуг мало — промолчит.
+    #[test]
+    fn the_weaker_side_of_a_drill_is_named() {
+        let with = |heels: (u16, u16), toes: (u16, u16)| {
+            let mut run =
+                Run { left: arcs(30, 60.0), right: arcs(30, 60.0), drill: Some(Drill::Eight), ..Run::default() };
+            (run.kept[0], run.kept[1], run.kept[2]) = ((heels.0 + toes.0, heels.1 + toes.1), heels, toes);
+            run
+        };
+        let uneven = with((30, 9), (30, 21));
+        assert_eq!(spoken(&uneven, Sport::Board), "60 поворотов. Таз восьмёркой — 30 из 60. На пятках реже.");
+        assert_eq!(
+            rows(&uneven, Sport::Board).collect::<Vec<_>>(),
+            ["таз восьмёркой: 30 из 60", "на пятках: 9 из 30", "на носках: 21 из 30"]
+        );
+        let told = json(&Event::Descent(1, uneven, Some(uneven)), Sport::Board, Side::Left);
+        assert!(told.contains(" Таз восьмёркой — пять из десяти, как и в прошлый раз. На пятках реже."), "{told}");
+        assert_eq!(weaker(&with((30, 21), (30, 9))), " На носках реже.");
+        assert_eq!(weaker(&with((30, 15), (30, 19))), "");
+        assert_eq!(weaker(&with((7, 0), (30, 30))), "");
+        assert_eq!(weaker(&Run { drill: None, ..uneven }), "");
     }
 
     #[test]

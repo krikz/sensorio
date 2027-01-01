@@ -160,7 +160,8 @@ pub struct Run {
     pub reps: u16,
     /// Глубину мерил телефон в кармане: не до параллели, а как в других приседаниях этого подхода.
     pub by_phone: bool,
-    /// Правила по порядку таблицы: сколько раз смотрели и сколько раз вышло. Оттачивал одно — тогда первым стоит оно, дугами, а прочее пусто.
+    /// Правила по порядку таблицы: сколько раз смотрели и сколько раз вышло. Оттачивал одно — тогда стоит оно, дугами: всё вместе, на пятках, на
+    /// носках, — а прочее пусто.
     pub kept: [(u16, u16); RULES],
     pub drill: Option<Drill>,
 }
@@ -239,7 +240,12 @@ impl Run {
 
     /// Как зовут то, что считали на этом месте в `kept`.
     pub fn name(&self, sport: Sport, at: usize) -> &'static str {
-        self.drill.map_or_else(|| sport.rules()[at].name, Drill::name)
+        match (self.drill, at) {
+            (None, _) => sport.rules()[at].name,
+            (Some(drill), 0) => drill.name(),
+            (Some(_), 1) => "на пятках",
+            (Some(_), _) => "на носках",
+        }
     }
 
     pub fn turns(&self) -> u16 {
@@ -1084,8 +1090,10 @@ impl Trainer {
         let judged = self.by_edge || self.descends() && (!soft || self.drill.is_some_and(|drill| !drill.by_ear()));
         let good = self.drill.filter(|_| judged).and_then(|_| self.coach.met(&whens, &marks));
         if let Some(good) = good {
-            let (seen, well) = &mut self.run.kept[0];
-            (*seen, *well) = (*seen + 1, *well + u16::from(good));
+            for at in [0, if turn.side == self.front { 1 } else { 2 }] {
+                let (seen, well) = &mut self.run.kept[at];
+                (*seen, *well) = (*seen + 1, *well + u16::from(good));
+            }
         }
         tell(Event::Turn(Turn { good, ..turn }, marks));
         if judged {
