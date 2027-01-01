@@ -11,6 +11,7 @@ pub mod clock;
 pub mod coach;
 pub mod fusion;
 pub mod height;
+pub mod kind;
 pub mod math;
 pub mod packet;
 pub mod rough;

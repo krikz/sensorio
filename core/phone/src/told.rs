@@ -2,6 +2,7 @@
 
 use sensorio_motion::body::{Misfit, Place, Side};
 use sensorio_motion::coach::{Mark, Marks, Sport};
+use sensorio_motion::kind::Kind;
 use sensorio_motion::trainer::{Arcs, Event, Mean, Run};
 
 /// Как зовут повороты: на доске — по канту, на лыжах — по стороне.
@@ -50,19 +51,27 @@ fn marks_json(marks: &Marks) -> String {
     format!("{{{}}}", rows.join(","))
 }
 
+/// Каким вышел поворот: тело и путь, °, колено на смене канта, °, и на сколько секунд позже тела сменился кант.
+fn kind_json(kind: &Kind) -> String {
+    let late = kind.late.map_or("null".into(), |late| format!("{late:.2}"));
+    let (body, path, bend) = (number(kind.body), number(kind.path), number(kind.bend));
+    format!("{{\"body\":{body},\"path\":{path},\"bend\":{bend},\"late\":{late}}}")
+}
+
 /// Событие — строкой JSON.
 pub fn json(event: &Event, sport: Sport, front: Side) -> String {
     match event {
         Event::Say(words) => format!("{{\"is\":\"say\",\"say\":\"{words}\"}}"),
         // когда кончился — по часам телефона: о первых поворотах спуска ядро говорит задним числом
         Event::Turn(turn, marks) => format!(
-            "{{\"is\":\"turn\",\"side\":\"{}\",\"left\":{},\"to_us\":{},\"seconds\":{:.1},\"most\":{:.0},\"marks\":{}}}",
+            "{{\"is\":\"turn\",\"side\":\"{}\",\"left\":{},\"to_us\":{},\"seconds\":{:.1},\"most\":{:.0},\"marks\":{},\"kind\":{}}}",
             side_name(turn.side, sport, front),
             turn.side == Side::Left,
             turn.to_us,
             turn.seconds(),
             turn.most,
-            marks_json(marks)
+            marks_json(marks),
+            kind_json(&turn.kind)
         ),
         Event::Rep(count, marks) => {
             let say = if *count == 1 { "Раз".into() } else { in_words(u32::from(*count)) };
