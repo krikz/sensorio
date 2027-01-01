@@ -227,6 +227,8 @@ pub struct Trainer {
     reps: Reps,
     /// Два самых глубоких приседания подхода, °.
     lowest: [f32; 2],
+    /// Сколько раз подряд присел мелко.
+    halves: u8,
     easing: [Smooth; MARKS],
     /// Числа в глубине нынешнего движения.
     deepest: Marks,
@@ -269,6 +271,7 @@ impl Trainer {
             by_edge: false,
             reps: Reps::default(),
             lowest: [0.0; 2],
+            halves: 0,
             easing: [Smooth::default(); MARKS],
             deepest: [None; MARKS],
             last: None,
@@ -331,7 +334,7 @@ impl Trainer {
     pub fn go(&mut self, worn: &[Place]) {
         self.expect(worn);
         self.turns = None;
-        (self.reps, self.lowest) = (Reps::default(), [0.0; 2]);
+        (self.reps, self.lowest, self.halves) = (Reps::default(), [0.0; 2], 0);
         self.again();
         if self.by_phone() {
             self.fittings = [Fitting::default(); PLACES];
@@ -721,12 +724,16 @@ impl Trainer {
             Rep::Full(_) => true,
         };
         if !full {
-            // пока он не присел и дважды, это не поблажка себе, а человек устраивается
-            if self.run.reps > 1 && self.coach.quiet(at_us, HALF_US) {
+            // пока он не присел и дважды, это не поблажка себе, а человек устраивается. Но перед камерой он уже стоит, и если мелко дважды
+            // подряд, молчать нельзя: он решит, что его не видят
+            self.halves = self.halves.saturating_add(1);
+            let in_earnest = self.run.reps > 1 || self.watched && self.halves > 1;
+            if in_earnest && self.coach.quiet(at_us, HALF_US) {
                 tell(Event::Say("Мелко, не считаю."));
             }
             return;
         }
+        self.halves = 0;
         self.run.reps += 1;
         tell(Event::Rep(self.run.reps, marks));
         if let Some(words) = self.coach.look(at_us, &[When::Rep], &marks) {

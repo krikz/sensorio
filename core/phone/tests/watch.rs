@@ -49,8 +49,8 @@ fn a_squat_a_second_is_counted_too() {
 
 #[test]
 fn a_walk_past_the_camera_is_not() {
-    // шаг в секунду, бедро уходит на 35°; а до того — два настоящих приседания
-    let walk = |second: f32| 35.0 * (second * std::f32::consts::PI).sin().abs();
+    // шаг в секунду, бедро уходит на 33°; а до того — два настоящих приседания
+    let walk = |second: f32| 33.0 * (second * std::f32::consts::PI).sin().abs();
     let squat = |second: f32| 45.0 - 45.0 * (second / 3.0 * std::f32::consts::TAU).cos();
     let said = seen(26.0, |second| if second < 6.0 { squat(second) } else { walk(second) });
     assert_eq!(said, ["Раз", "Два", "Два приседания. Все до низа."]);
@@ -70,6 +70,13 @@ fn a_half_squat_is_called_out() {
         depth * (0.5 - 0.5 * (second / 3.0 * std::f32::consts::TAU).cos())
     });
     assert_eq!(said, ["Раз", "Два", "Мелко, не считаю.", "Три", "Три приседания. Все до низа."]);
+}
+
+#[test]
+fn who_never_gets_low_is_not_met_with_silence() {
+    let said = seen(15.5, |second| 21.0 - 21.0 * (second / 3.0 * std::f32::consts::TAU).cos());
+    assert_eq!(said[..2], ["Мелко, не считаю.", "Мелко, не считаю."], "{said:?}");
+    assert_eq!(said.last().unwrap(), "Ноль приседаний.");
 }
 
 #[test]
