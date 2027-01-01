@@ -1,7 +1,7 @@
 //! Повороты на склоне и приседания в зале: из одного числа, которое ходит туда-сюда, — отдельные движения.
 
 use crate::body::Side;
-use crate::math::Smooth;
+use crate::math::{Smooth, Vec3};
 
 /// Поворот.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,6 +14,8 @@ pub struct Turn {
     pub most: f32,
     /// Насколько трясло посреди поворота, g: [`crate::rough`].
     pub rough: Option<f32>,
+    /// Куда и насколько телефон клонился, пока тело поворачивало, °, в его осях: [`crate::sway`].
+    pub tilt: Vec3,
 }
 
 impl Turn {
@@ -86,7 +88,10 @@ impl Turns {
         self.whole = if rise.is_some() { self.whole + size * dt } else { 0.0 };
         self.rise = rise.or(lasts.then_some((side, at_us)));
         let from_us = self.rise.map_or(at_us, |(_, since)| since);
-        let begun = (Turn { side, from_us, to_us: at_us, apex_us: at_us, most: size, rough: None }, self.whole);
+        let begun = (
+            Turn { side, from_us, to_us: at_us, apex_us: at_us, most: size, rough: None, tilt: Vec3::default() },
+            self.whole,
+        );
         let Some((turn, whole)) = &mut self.going else {
             if entered {
                 self.going = Some(begun);

@@ -298,6 +298,36 @@ mod tests {
         assert!(total["say"].as_str().unwrap().contains(" за 2 минуты."), "{total}");
     }
 
+    /// Двадцать секунд он ещё и машет руками, и куда клонится телефон, не понять. Перестал — видно, и прежние дуги не пропали. А кто не
+    /// заваливается вовсе, тот не едет, а толкается ногой.
+    #[test]
+    fn arcs_ridden_before_the_lean_is_known_are_not_lost() {
+        let told = |leans: f32, waves_s: f32| {
+            let mut phone = Phone::new(Sport::Board, Side::Left);
+            phone.go(0);
+            let mut runs = Vec::new();
+            for step in 0..100 * 80 {
+                let second = step as f32 / 100.0;
+                let [lean, yaw, _] = if (6.0..66.0).contains(&second) { swerve(second - 6.0, 50.0) } else { [0.0; 3] };
+                let waves = if (6.0..6.0 + waves_s).contains(&second) { 2.4 * (second * 5.0).cos() } else { 0.0 };
+                let at_us = 5_000_000 + i64::from(step) * 10_000;
+                let pull = if second < 66.0 { rough(step) } else { G };
+                phone.moved(Place::Chest, at_us, [leans * lean, yaw, waves], [0.0, pull, 0.0]);
+                if step % 10 == 0 {
+                    let lines = phone.run(at_us);
+                    let events = lines.iter().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+                    runs.extend(events.filter(|event| event["is"] == "run"));
+                }
+            }
+            runs
+        };
+        let runs = told(1.0, 20.0);
+        println!("{runs:?}");
+        assert_eq!(runs.len(), 1);
+        assert!(runs[0]["say"].as_str().unwrap().starts_with("Тридцать поворотов."), "{runs:?}");
+        assert!(told(0.0, 60.0).is_empty());
+    }
+
     /// С барометром ждать незачем: короткий бугель поднял на двадцать метров — спуск кончился.
     #[test]
     fn a_barometer_sees_the_lift_at_once() {

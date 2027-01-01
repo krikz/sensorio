@@ -29,6 +29,8 @@ pub struct Sway {
     flat: f32,
     left: bool,
     slow: [Smooth; 2],
+    /// Нынешний поворот, влево и вправо: наклон, помноженный на поворот, и сколько повернул.
+    arcs: [(Vec3, f32); 2],
 }
 
 /// Как тело качается.
@@ -51,6 +53,8 @@ impl Sway {
         self.usual = Some(usual);
         let Some(usual) = usual.unit() else { return Wobble::default() };
         let lean = (up - usual * up.dot(usual)) * degrees(1.0);
+        let arc = &mut self.arcs[usize::from(yaw < 0.0)];
+        *arc = (arc.0 + lean * (yaw * dt), arc.1 + yaw.abs() * dt);
         let share = dt / (self.lately_s + dt);
         self.lately_s = (self.lately_s + dt).min(TOGETHER_S);
         self.together = self.together + (lean * yaw - self.together) * share;
@@ -70,6 +74,16 @@ impl Sway {
         }
         self.left = left;
         Wobble { into, over: into - self.flat, sure, wide }
+    }
+
+    /// Поворот кончился или его не было: куда и насколько телефон клонился, пока тело поворачивало, °, — влево и вправо. Дальше — с нуля.
+    pub fn arcs(&mut self) -> [Vec3; 2] {
+        core::mem::take(&mut self.arcs).map(|(lean, turned)| lean * (1.0 / turned.max(1e-3)))
+    }
+
+    /// Куда клонится телефон, когда тело заваливается в поворот.
+    pub fn axis(&self) -> Option<Vec3> {
+        self.together.unit()
     }
 
     /// Человек не едет: как он наклоняется сейчас, на ходу не пригодится.
