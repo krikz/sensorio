@@ -152,6 +152,7 @@ impl Lesson {
             yaw: (course(second + 0.001) - course(second - 0.001)) / 0.002,
             speed: [self.speed, 0.0],
             shake: 0.5,
+            ..Angles::default()
         }
     }
 

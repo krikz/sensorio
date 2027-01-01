@@ -4,7 +4,7 @@ use sensorio_motion::body::{Place, Side, PLACES};
 use sensorio_motion::coach::BOARD;
 use sensorio_motion::trainer::Event;
 use sensorio_sim::session::{Setup, Story, LEGS};
-use sensorio_sim::Angles;
+use sensorio_sim::{Angles, Flaws};
 
 /// Связанные повороты на доске, левая нога впереди: 2 с на пятках, 2 с на носках. `heel` — сгиб колена на пятках.
 fn carving(heel: impl Fn(f64) -> f64) -> impl Fn(f64) -> Angles {
@@ -16,6 +16,7 @@ fn carving(heel: impl Fn(f64) -> f64) -> impl Fn(f64) -> Angles {
         let pull = 9.81 * (0.8 * lean).to_radians().tan();
         Angles {
             shank: [lean + 6.0, lean + 4.0],
+            board: if way > 0.0 { lean } else { 1.25 * lean }, // на носках голени давят в язычки: доска стоит круче
             thigh: [lean + 6.0 - knee, lean + 4.0 - knee - 3.0],
             pelvis: 12.0 + 0.45 * lean,
             chest: 20.0 + 0.4 * lean,
@@ -147,6 +148,78 @@ fn one_sensor_on_the_belt_still_counts_turns() {
     let sides = sides(&story);
     assert!((19..=20).contains(&sides.len()), "{sides:?}");
     assert!(sides.windows(2).all(|pair| pair[0] != pair[1]));
+}
+
+/// Один датчик — на доске, между креплениями: приседать незачем, хватит постоять.
+#[test]
+fn one_sensor_on_the_board_knows_the_edge() {
+    for (front, seed) in [(Side::Left, 31), (Side::Right, 32)] {
+        let way = if front == Side::Left { 1.0 } else { -1.0 };
+        let regular = carving(|_| 60.0);
+        let ride = move |second| {
+            let mut now = regular(second);
+            (now.yaw, now.speed) = (way * now.yaw, [0.0, way * 9.0]);
+            now
+        };
+        let story = Setup { front, places: &[Place::Board], seed, ..Setup::default() }.ride(40.5, ride);
+        assert!(story.events.iter().any(|(_, event)| *event == Event::Fitted { without: [false; PLACES] }));
+        assert!(story
+            .events
+            .iter()
+            .all(|(_, event)| *event != Event::Say("Хорошо. Теперь три раза присядь, руки вперёд.")));
+        let edge = story.error(|pose| Some(pose.lean(Place::Board)?.forward), |real| real.board);
+        let run = story.trainer.summary();
+        let [heel, toe] = [front, front.other()].map(|side| if side == Side::Left { run.left } else { run.right });
+        let most = [heel, toe].map(|arcs| arcs.edge.get().unwrap());
+        println!("{front:?}: кант {edge:.1?}, в глубине дуг {most:.0?}, дуг {} и {}", heel.count, toe.count);
+        assert!(edge.0 < 5.0 && run.turns() == 20, "{edge:?}, {run:?}");
+        assert!((38.0..52.0).contains(&most[0]) && (48.0..64.0).contains(&most[1]), "{most:?}");
+    }
+}
+
+/// Склон в двадцать градусов, а датчик приклеен мимо носа на двенадцать: наклон доски вниз не должен попасть в кант.
+#[test]
+fn a_crooked_sensor_on_a_steep_slope_finds_the_nose_itself() {
+    let mut worst = 0.0_f64;
+    for (front, seed) in [(Side::Left, 41), (Side::Right, 42), (Side::Left, 43), (Side::Left, 44)] {
+        let way = if front == Side::Left { 1.0 } else { -1.0 };
+        let regular = carving(|_| 60.0);
+        let ride = move |second: f64| {
+            let mut now = regular(second);
+            let down = (second * std::f64::consts::PI / 2.0).sin().abs(); // носом вниз — посреди дуги, поперёк склона — между ними
+            (now.yaw, now.speed, now.tip) = (way * now.yaw, [0.0, way * 9.0], -way * 20.0 * down);
+            now
+        };
+        let flaws = Flaws { askew: 12.0, ..Flaws::default() };
+        let story = Setup { front, flaws, places: &[Place::Board], seed, ..Setup::default() }.ride(60.0, ride);
+        // на сколько кант на носках завышен против канта на пятках, в глубине дуг
+        let skew = |from: usize, to: usize| {
+            let poses = &story.poses[story.poses.len() * from / 60..story.poses.len() * to / 60];
+            let [toe, heel] = [1.0, -1.0].map(|side| {
+                let deep = poses.iter().filter(|(_, real)| side * real.board > 30.0);
+                let off: Vec<f64> = deep
+                    .filter_map(|(pose, real)| Some(f64::from(pose.lean(Place::Board)?.forward) - real.board))
+                    .collect();
+                off.iter().sum::<f64>() / off.len() as f64
+            });
+            (toe + heel).abs()
+        };
+        println!("{front:?}: {:.1}°", skew(20, 60));
+        worst = worst.max(skew(20, 60));
+    }
+    assert!(worst < 4.0, "{worst}"); // без поправки — до шести
+}
+
+#[test]
+fn the_board_and_the_shins_together_show_angulation() {
+    let places = [&LEGS[..], &[Place::Board]].concat();
+    let story = Setup { places: &places, seed: 33, ..Setup::default() }.ride(40.0, carving(|_| 60.0));
+    let real = |now: &Angles| now.board - (now.shank[0] + now.shank[1]) / 2.0;
+    let error = story.error(|pose| pose.angulation(), real);
+    let run = story.trainer.summary();
+    let told = [run.left, run.right].map(|arcs| arcs.angle.get().unwrap()); // на самом деле — 5 и 6
+    println!("ангуляция {error:.1?}, в глубине дуг {told:.1?}");
+    assert!(error.0 < 6.0 && (told[0] - 5.0).abs() < 3.0 && (told[1] - 6.0).abs() < 3.0, "{error:?}, {told:?}");
 }
 
 #[test]

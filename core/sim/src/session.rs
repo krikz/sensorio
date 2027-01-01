@@ -114,7 +114,8 @@ impl Setup<'_> {
         let mut dice = Dice::new(self.seed);
         let mut air = Air::default();
         for &place in self.places {
-            let samples = whole.felt(place, RATE_HZ, self.flaws, &mut dice);
+            let nose = if self.front == Side::Left { 90.0 } else { -90.0 };
+            let samples = whole.felt(place, nose, RATE_HZ, self.flaws, &mut dice);
             let packets = Sensor::new(RATE_HZ, self.trust_s, &mut dice).packets(&samples);
             let drift = dice.upto(40.0);
             air.carry(place, &packets, drift, self.lost, &mut dice);

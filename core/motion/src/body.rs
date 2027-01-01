@@ -7,7 +7,7 @@
 
 use crate::math::{degrees, radians, Quat, Vec3};
 
-/// Где датчик. Телефон в кармане — тоже датчик: на груди или на бедре.
+/// Где датчик. Телефон в кармане — тоже датчик: на груди или на бедре. А последний — и не на теле вовсе: на доске, между креплениями.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Place {
@@ -19,9 +19,10 @@ pub enum Place {
     Chest,
     LeftArm,
     RightArm,
+    Board,
 }
 
-pub const PLACES: usize = 8;
+pub const PLACES: usize = 9;
 
 impl Place {
     pub const ALL: [Place; PLACES] = [
@@ -33,6 +34,7 @@ impl Place {
         Place::Chest,
         Place::LeftArm,
         Place::RightArm,
+        Place::Board,
     ];
 
     pub fn name(self) -> &'static str {
@@ -45,14 +47,15 @@ impl Place {
             Place::Chest => "грудь",
             Place::LeftArm => "левая рука",
             Place::RightArm => "правая рука",
+            Place::Board => "доска",
         }
     }
 
-    /// Куда уходит верх этой кости, когда человек приседает: вперёд — 1, назад — -1. Рукам приседание ничего не скажет.
-    fn squats(self) -> f32 {
+    /// Куда уходит верх этой кости, когда человек приседает: вперёд — 1, назад — -1. Рукам и доске приседание ничего не скажет.
+    pub(crate) fn squats(self) -> f32 {
         match self {
             Place::LeftThigh | Place::RightThigh => -1.0,
-            Place::LeftArm | Place::RightArm => 0.0,
+            Place::LeftArm | Place::RightArm | Place::Board => 0.0,
             _ => 1.0,
         }
     }
@@ -61,7 +64,7 @@ impl Place {
     fn deep_enough(self) -> f32 {
         match self {
             Place::LeftThigh | Place::RightThigh => 35.0,
-            Place::LeftArm | Place::RightArm => 0.0,
+            Place::LeftArm | Place::RightArm | Place::Board => 0.0,
             _ => 10.0,
         }
     }
@@ -197,6 +200,15 @@ impl Fitting {
         *self = Fitting { stood: self.stood, ..Fitting::default() };
     }
 
+    /// Датчик на доске: приседание её не шевелит, и куда он повёрнут, видно только по стрелке — она, ось `x`, смотрит к носу. Оси —
+    /// человека: вперёд — к носкам.
+    pub fn board(&self, front: Side) -> Result<Mount, Misfit> {
+        let up = self.stood.unit().ok_or(Misfit::Restless)?;
+        let arrow = Vec3::new(if front == Side::Left { 1.0 } else { -1.0 }, 0.0, 0.0);
+        let left = (arrow - up * arrow.dot(up)).unit().ok_or(Misfit::Crooked)?;
+        Ok(Mount { forward: left.cross(up), left, up })
+    }
+
     pub fn mount(&self, place: Place) -> Result<Mount, Misfit> {
         let up = self.stood.unit().ok_or(Misfit::Restless)?;
         let way = place.squats();
@@ -214,6 +226,41 @@ impl Fitting {
         let axis = self.axis * way;
         let left = (axis - up * axis.dot(up)).unit().ok_or(Misfit::Crooked)?;
         Ok(Mount { forward: left.cross(up), left, up })
+    }
+}
+
+/// Куда смотрит нос доски на самом деле. Датчик клеят на глаз и ошибаются градусов на десять, а доска едет носом вниз: этот наклон
+/// подмешивается к канту, одной стороне прибавляет, другой убавляет. Но с канта на кант доска ложится вокруг своей длинной оси, и быстрее
+/// она никак не поворачивается, — по перекладкам ось и видно.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Nose {
+    along: f32,
+    across: f32,
+    both: f32,
+}
+
+/// Перекладок хватает, чтобы судить, когда их набралось на столько (°/с)²·с: одна — тысяч пять. На столько градусов уже не ошибаются.
+const ROLLED: f32 = 30_000.0;
+const ASKEW: f32 = 25.0;
+
+impl Nose {
+    /// Датчик поворачивается так быстро, °/с, в своих осях. Набралось перекладок — вот посадка поточнее.
+    pub fn next(&mut self, mount: &Mount, spin: Vec3, dt: f32) -> Option<Mount> {
+        let (along, across) = (spin.dot(mount.left), spin.dot(mount.forward));
+        self.along += along * along * dt;
+        self.across += across * across * dt;
+        self.both += along * across * dt;
+        if self.along < ROLLED {
+            return None;
+        }
+        let Nose { along, across, both } = core::mem::take(self);
+        let off = 0.5 * libm::atan2f(2.0 * both, along - across);
+        if degrees(off).abs() > ASKEW {
+            return None;
+        }
+        let (sin, cos) = libm::sincosf(off);
+        let left = mount.left * cos + mount.forward * sin;
+        Some(Mount { forward: left.cross(mount.up), left, up: mount.up })
     }
 }
 
@@ -252,11 +299,19 @@ impl Pose {
         Some(self.shank(side)?.forward - self.thigh(side)?.forward)
     }
 
+    /// Ангуляция: насколько доска стоит на канте круче, чем наклонены голени, °; к носкам — плюс. Ложиться в поворот целиком — ноль.
+    pub fn angulation(&self) -> Option<f32> {
+        Some(self.lean(Place::Board)?.forward - self.shins()?)
+    }
+
+    /// Наклон голеней вперёд, °.
+    fn shins(&self) -> Option<f32> {
+        mean(self.shank(Side::Left).map(|lean| lean.forward), self.shank(Side::Right).map(|lean| lean.forward))
+    }
+
     /// Насколько человек сложился в поясе, °: таз согнут сильнее, чем колени. Присесть низко — не сложиться.
     pub fn waist(&self) -> Option<f32> {
-        let shins =
-            mean(self.shank(Side::Left).map(|lean| lean.forward), self.shank(Side::Right).map(|lean| lean.forward));
-        Some(self.lean(Place::Pelvis)?.forward - shins?)
+        Some(self.lean(Place::Pelvis)?.forward - self.shins()?)
     }
 
     /// Спина: грудь, а нет там датчика — таз.
@@ -388,6 +443,28 @@ mod tests {
         let mount = fitting.mount(Place::LeftArm).unwrap();
         let raised = mount.lean(course * Quat::about(Vec3::new(0.6, 0.8, 0.0), radians(85.0)) * askew);
         assert!((raised.total - 85.0).abs() < 0.1);
+    }
+
+    /// Датчик приклеен к доске на глаз, стрелкой к носу: на пятки, на носки и на хвост.
+    #[test]
+    fn a_board_knows_its_edges_by_the_arrow() {
+        for (front, arrow) in [(Side::Left, 90.0), (Side::Right, -90.0)] {
+            let glued = Quat::about(Vec3::UP, radians(arrow + 6.0)) * Quat::about(AHEAD, radians(4.0));
+            let course = Quat::about(Vec3::UP, 1.9);
+            let mut fitting = Fitting::default();
+            assert_eq!(fitting.board(front), Err(Misfit::Restless));
+            fitting.stand(course * glued);
+            let mount = fitting.board(front).unwrap();
+            for edge in [-50.0, 35.0] {
+                let lean = mount.lean(course * Quat::about(LEFT, radians(edge)) * glued);
+                assert!((lean.forward - edge).abs() < 2.0 && lean.right.abs() < 6.0, "{front:?}, {edge}: {lean:?}");
+            }
+            let mut pose = Pose::default();
+            pose.leans[Place::Board as usize] = Some(mount.lean(course * Quat::about(LEFT, radians(50.0)) * glued));
+            assert_eq!(pose.angulation(), None);
+            pose.leans[Place::LeftShank as usize] = Some(Lean { forward: 35.0, ..Lean::default() });
+            assert!((pose.angulation().unwrap() - 15.0).abs() < 2.0);
+        }
     }
 
     #[test]

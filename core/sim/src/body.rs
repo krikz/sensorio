@@ -13,6 +13,9 @@ const G: f64 = 9.80665;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Angles {
     pub shank: [f64; 2],
+    /// Доска: к носкам — плюс. И насколько она завалена вправо от человека: впереди левая нога — нос слева, и на склоне это минус.
+    pub board: f64,
+    pub tip: f64,
     pub thigh: [f64; 2],
     pub pelvis: f64,
     pub chest: f64,
@@ -39,6 +42,8 @@ impl Angles {
         let pair = |a: [f64; 2], b: [f64; 2]| [mix(a[0], b[0]), mix(a[1], b[1])];
         Angles {
             shank: pair(self.shank, other.shank),
+            board: mix(self.board, other.board),
+            tip: mix(self.tip, other.tip),
             thigh: pair(self.thigh, other.thigh),
             pelvis: mix(self.pelvis, other.pelvis),
             chest: mix(self.chest, other.chest),
@@ -61,6 +66,7 @@ impl Angles {
             Place::RightThigh => self.thigh[1],
             Place::LeftArm => -self.arm[0],
             Place::RightArm => -self.arm[1],
+            Place::Board => self.board,
         }
     }
 
@@ -71,6 +77,7 @@ impl Angles {
             Place::LeftShank | Place::LeftThigh => self.right + self.legs[0],
             Place::RightShank | Place::RightThigh => self.right + self.legs[1],
             Place::Pelvis | Place::Chest => self.right,
+            Place::Board => self.tip,
         }
     }
 
@@ -83,6 +90,7 @@ impl Angles {
         let shin = |length| leg(self.shank[side], length);
         let hip = || add(shin(0.45), leg(self.thigh[side], 0.45));
         match place {
+            Place::Board => [0.0; 3],
             Place::LeftShank | Place::RightShank => shin(0.25),
             Place::LeftThigh | Place::RightThigh => add(shin(0.45), leg(self.thigh[side], 0.25)),
             Place::Pelvis => add(hip(), back(self.pelvis, 0.05)),
@@ -136,6 +144,8 @@ pub struct Flaws {
     pub accel_zero: f64,
     /// Мышца шевелит датчик: на столько градусов при согнутом под прямым углом колене.
     pub muscle: f64,
+    /// На доску датчик приклеен криво: стрелка мимо носа на столько градусов.
+    pub askew: f64,
 }
 
 impl Default for Flaws {
@@ -148,6 +158,7 @@ impl Default for Flaws {
             accel_noise: 0.002,
             accel_zero: 0.03,
             muscle: 4.0,
+            askew: 8.0,
         }
     }
 }
@@ -175,14 +186,19 @@ impl Ride {
         &self.angles[((second * FINE_HZ) as usize).min(self.angles.len() - 1)]
     }
 
-    /// Что показал бы датчик на этом месте, `rate_hz` раз в секунду.
-    pub fn felt(&self, place: Place, rate_hz: f64, flaws: Flaws, dice: &mut Dice) -> Vec<Sample> {
-        let worn = matrix(dice.upto(180.0), dice.upto(80.0), dice.upto(180.0));
+    /// Что показал бы датчик на этом месте, `rate_hz` раз в секунду. Пристёгнут он как попало, а к доске приклеен на глаз, стрелкой к носу;
+    /// `nose` — куда тот смотрит: влево — 90°, вправо — -90.
+    pub fn felt(&self, place: Place, nose: f64, rate_hz: f64, flaws: Flaws, dice: &mut Dice) -> Vec<Sample> {
+        let worn = if place == Place::Board {
+            matrix(nose + flaws.askew * dice.upto(1.0).signum(), dice.upto(3.0), dice.upto(3.0))
+        } else {
+            matrix(dice.upto(180.0), dice.upto(80.0), dice.upto(180.0))
+        };
         let soft = [dice.upto(1.0), dice.upto(1.0)];
         let shakes: Vec<(f64, f64, f64)> =
             (0..12).map(|_| (6.0 + dice.even() * 16.0, dice.upto(3.1), dice.upto(1.0))).collect();
         let height = match place {
-            Place::LeftShank | Place::RightShank => 1.0,
+            Place::LeftShank | Place::RightShank | Place::Board => 1.0,
             Place::LeftThigh | Place::RightThigh => 0.5,
             _ => 0.25,
         };
@@ -198,7 +214,8 @@ impl Ride {
             .map(|step| {
                 let (now, t) = (&self.angles[step], step as f64 / FINE_HZ);
                 let shaken = now.shake * height;
-                let bent = (now.knee(0) + now.knee(1)) / 2.0 / 90.0 * flaws.muscle;
+                let soft_by = if place == Place::Board { 0.0 } else { flaws.muscle };
+                let bent = (now.knee(0) + now.knee(1)) / 2.0 / 90.0 * soft_by;
                 let bone = matrix(
                     self.course[step],
                     now.aside(place) + shaken * wobble(t, 1.0),
