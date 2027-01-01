@@ -124,8 +124,11 @@ impl Phone {
         self.trainer.rides(now_us)
     }
 
-    /// Итог спуска, который ещё не кончился: нажали «стоп».
+    /// Итог спуска, который ещё не кончился: нажали «стоп». Останавливался по дороге — всё вместе.
     pub fn sum_up(&self) -> Option<String> {
+        if let Some((number, parts, whole)) = self.trainer.descent() {
+            return Some(told::json(&Event::Descent(number, parts, whole), self.sport, self.front));
+        }
         let run = self.trainer.summary();
         (run.turns() + run.reps > 0).then(|| told::json(&Event::Run(run), self.sport, self.front))
     }
@@ -235,6 +238,77 @@ mod tests {
         let total = phone.sum_up().unwrap();
         println!("{total}");
         assert!(total.contains("Над чем работать: завал на носках"), "{total}");
+    }
+
+    /// Телефон в нагрудном кармане: едет по этим отрезкам, с и до, остальное время стоит или сидит. Высота, м, — если барометр есть.
+    fn ridden(
+        rides: &[(f32, f32)],
+        until: f32,
+        metres: impl Fn(f32) -> Option<f32>,
+    ) -> (Phone, Vec<(f32, serde_json::Value)>) {
+        let mut phone = Phone::new(Sport::Board, Side::Left);
+        phone.go(0);
+        let mut told = Vec::new();
+        for step in 0..(until * 100.0) as i32 {
+            let second = step as f32 / 100.0;
+            let at_us = 5_000_000 + i64::from(step) * 10_000;
+            let rides = rides.iter().any(|(from, to)| (*from..*to).contains(&second));
+            let (gyro, pull) = if rides { (swerve(second, 50.0), rough(step)) } else { ([0.0; 3], G) };
+            phone.moved(Place::Chest, at_us, gyro, [0.0, pull, 0.0]);
+            if step % 20 == 0 {
+                if let Some(metres) = metres(second) {
+                    phone.pressed(at_us, 1013.25 * (1.0 - metres / 44_330.0).powf(1.0 / 0.1903));
+                }
+                told.extend(phone.run(at_us).iter().map(|line| (second, serde_json::from_str(line).unwrap())));
+            }
+        }
+        (phone, told)
+    }
+
+    fn only<'a>(told: &'a [(f32, serde_json::Value)], is: &str) -> Vec<(f32, &'a serde_json::Value)> {
+        told.iter().filter(|(_, event)| event["is"] == is).map(|(second, event)| (*second, event)).collect()
+    }
+
+    /// Отдышался посреди горы — спуск всё тот же. Долго не едет — он на подъёмнике, и дальше уже второй.
+    #[test]
+    fn a_descent_lasts_from_lift_to_lift() {
+        let rides = [(10.0, 50.0), (90.0, 130.0), (250.0, 290.0), (700.0, 740.0)];
+        let (phone, told) = ridden(&rides, 1000.0, |_| None);
+        let (runs, descents) = (only(&told, "run"), only(&told, "descent"));
+        assert_eq!(runs.len(), 4, "{runs:?}");
+        assert_eq!(descents.len(), 2, "{descents:?}");
+        let [(first_at, first), (_, second)] = descents[..] else { unreachable!() };
+        println!("{first_at}: {}\n{}", first["say"], second["say"]);
+        assert!((520.0..540.0).contains(&first_at), "{first_at}");
+        assert_eq!((&first["count"], &first["aloud"]), (&1.into(), &true.into()));
+        assert!(first["say"].as_str().unwrap().starts_with("Первый спуск: 60 поворотов"), "{first}"); // по двадцать на отрезок
+        assert!(first["say"].as_str().unwrap().contains(" за 5 минут. На пятках дуга "), "{first}");
+        // второй без остановок: итог он только что слышал, и на подъёмнике это просто строка на экране
+        assert_eq!((&second["count"], &second["aloud"]), (&2.into(), &false.into()));
+        assert!(phone.sum_up().is_none());
+    }
+
+    #[test]
+    fn stopped_by_hand_the_whole_descent_is_told() {
+        let (phone, told) = ridden(&[(10.0, 50.0), (90.0, 130.0)], 131.0, |_| None);
+        assert_eq!(only(&told, "run").len(), 1);
+        let total: serde_json::Value = serde_json::from_str(&phone.sum_up().unwrap()).unwrap();
+        println!("{total}");
+        assert_eq!((&total["is"], &total["count"], &total["aloud"]), (&"descent".into(), &1.into(), &true.into()));
+        assert!(total["say"].as_str().unwrap().contains(" за 2 минуты."), "{total}");
+    }
+
+    /// С барометром ждать незачем: короткий бугель поднял на двадцать метров — спуск кончился.
+    #[test]
+    fn a_barometer_sees_the_lift_at_once() {
+        let metres = |second: f32| {
+            let down = (second - 8.0).clamp(0.0, 42.0) + (second - 158.0).clamp(0.0, 42.0);
+            Some(900.0 - 1.5 * down + 1.5 * (second - 60.0).clamp(0.0, 42.0) + 0.2 * (second * 1.3).sin())
+        };
+        let (_, told) = ridden(&[(10.0, 50.0), (160.0, 200.0)], 215.0, metres);
+        let descents = only(&told, "descent");
+        assert_eq!(descents.len(), 1, "{descents:?}");
+        assert!((70.0..80.0).contains(&descents[0].0), "{descents:?}");
     }
 
     /// Телефон в нагрудном кармане: сперва человека тянет в гору бугель, и он виляет по той же лыжне, потом едет вниз.

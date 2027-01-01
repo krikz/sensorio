@@ -67,9 +67,17 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             format!("{{\"is\":\"rep\",\"count\":{count},\"say\":\"{say}\",\"marks\":{}}}", marks_json(marks))
         }
         Event::Run(run) => {
-            let rows = rows(run, sport).chain(leans(run, sport, front));
-            let rows = rows.map(|row| format!("\"{row}\"")).collect::<Vec<_>>();
-            format!("{{\"is\":\"run\",\"say\":\"{}\",\"rows\":[{}]}}", spoken(run, sport, front), rows.join(","))
+            let (say, rows) = (spoken(run, sport, front), shown(run, sport, front));
+            format!("{{\"is\":\"run\",\"say\":\"{say}\",\"rows\":[{rows}]}}")
+        }
+        Event::Descent(number, parts, run) => {
+            let say = descended(*number, run, sport, front);
+            // спуск из одного отрезка человек только что слышал
+            format!(
+                "{{\"is\":\"descent\",\"count\":{number},\"aloud\":{},\"say\":\"{say}\",\"rows\":[{}]}}",
+                *parts > 1,
+                shown(run, sport, front)
+            )
         }
         Event::Misfit(place, why) => {
             let why = match why {
@@ -161,17 +169,65 @@ fn rougher(these: Arcs, those: Arcs) -> Option<&'static str> {
     }
 }
 
-/// Итог спуска — сказать в наушник: сколько, какие дуги, где трясёт и над чем работать.
-pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
-    if sport == Sport::Squat {
-        return set(run);
-    }
+/// «Двенадцать поворотов, вниз на 40 метров».
+fn turned(run: &Run) -> String {
     let count = u32::from(run.turns());
     let mut said = format!("{} {}", in_words(count), counted(count, "поворот", "поворота", "поворотов"));
     if let Some(metres) = run.drop_m.map(|drop| drop.round() as u32).filter(|metres| *metres > 1) {
         said += &format!(", вниз на {metres} {}", counted(metres, "метр", "метра", "метров"));
     }
-    said += ".";
+    said
+}
+
+/// Который: «Второй». После двадцатого — цифрами.
+fn nth(number: u16) -> String {
+    const WORDS: [&str; 20] = [
+        "Первый",
+        "Второй",
+        "Третий",
+        "Четвёртый",
+        "Пятый",
+        "Шестой",
+        "Седьмой",
+        "Восьмой",
+        "Девятый",
+        "Десятый",
+        "Одиннадцатый",
+        "Двенадцатый",
+        "Тринадцатый",
+        "Четырнадцатый",
+        "Пятнадцатый",
+        "Шестнадцатый",
+        "Семнадцатый",
+        "Восемнадцатый",
+        "Девятнадцатый",
+        "Двадцатый",
+    ];
+    WORDS.get(usize::from(number) - 1).map_or_else(|| format!("{number}-й"), |word| (*word).into())
+}
+
+/// Итог всего спуска — сказать на подъёмнике: «Второй спуск: 169 поворотов за 7 минут».
+pub fn descended(number: u16, run: &Run, sport: Sport, front: Side) -> String {
+    let minutes = ((run.to_us - run.from_us) as f32 / 60e6).round() as u32;
+    let lasted = match minutes {
+        0 => String::new(),
+        1 => " за минуту".into(),
+        _ => format!(" за {minutes} {}", counted(minutes, "минуту", "минуты", "минут")),
+    };
+    format!("{} спуск: {}{lasted}.{}", nth(number), turned(run).to_lowercase(), details(run, sport, front))
+}
+
+/// Итог отрезка — сказать в наушник на остановке: сколько, какие дуги, где трясёт и над чем работать.
+pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
+    if sport == Sport::Squat {
+        return set(run);
+    }
+    format!("{}.{}", turned(run), details(run, sport, front))
+}
+
+/// Какие дуги, где трясёт и над чем работать.
+fn details(run: &Run, sport: Sport, front: Side) -> String {
+    let mut said = String::new();
     if run.left.count > 0 && run.right.count > 0 {
         let first = if sport == Sport::Board { front } else { Side::Left };
         let arcs = |side: Side| if side == Side::Left { run.left } else { run.right };
@@ -231,6 +287,12 @@ fn set(run: &Run) -> String {
         };
     }
     said
+}
+
+/// Строки итога на экран — в JSON.
+fn shown(run: &Run, sport: Sport, front: Side) -> String {
+    let rows = rows(run, sport).chain(leans(run, sport, front));
+    rows.map(|row| format!("\"{row}\"")).collect::<Vec<_>>().join(",")
 }
 
 /// Насколько заваливался в каждую сторону — строками на экран.
@@ -293,6 +355,28 @@ mod tests {
             ),
             "Три поворота. Влево дуга 2 секунды, вправо — 1 секунда."
         );
+    }
+
+    #[test]
+    fn a_whole_descent_is_told_by_its_number() {
+        let run = Run { from_us: 5_000_000, to_us: 413_000_000, ..run() };
+        assert_eq!(
+            descended(2, &run, Sport::Board, Side::Left),
+            "Второй спуск: четырнадцать поворотов за 7 минут. На пятках дуга 2,1 секунды, на носках — 1,4 секунды. \
+             Над чем работать: колени на пятках — вышло 2 из 7."
+        );
+        let brief = Run { from_us: 0, to_us: 20_000_000, drop_m: Some(61.2), ..Run::default() };
+        let told = [1, 20, 21].map(|number| descended(number, &brief, Sport::Board, Side::Left));
+        assert_eq!(
+            told,
+            ["Первый спуск", "Двадцатый спуск", "21-й спуск"]
+                .map(|one| format!("{one}: ноль поворотов, вниз на 61 метр."))
+        );
+        let aloud = [1, 3].map(|parts| {
+            let line = json(&Event::Descent(1, parts, run), Sport::Board, Side::Left);
+            serde_json::from_str::<serde_json::Value>(&line).unwrap()["aloud"].as_bool().unwrap()
+        });
+        assert_eq!(aloud, [false, true]);
     }
 
     #[test]
@@ -364,6 +448,7 @@ mod tests {
         for event in [
             Event::Say("Ниже."),
             Event::Run(run()),
+            Event::Descent(2, 3, run()),
             Event::Fitted { without: [true; PLACES] },
             Event::Gone(Place::LeftArm),
             Event::Back(Place::LeftArm),
