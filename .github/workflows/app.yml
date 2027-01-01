@@ -89,3 +89,20 @@ jobs:
         with:
           name: screens-air
           path: screens/
+
+  # влили, и всё зелёное — новая версия сразу в выпусках: установленное приложение само её увидит
+  release:
+    if: github.event_name == 'push'
+    needs: [apk, try, air]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: sensorio-apk
+      - run: python3 app/tools/release.py sensorio.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEWS: ${{ github.event.head_commit.message }}

@@ -60,6 +60,7 @@ class Hands(
     val stop: () -> Unit,
     val example: () -> Unit,
     val share: (List<String>) -> Unit,
+    val renew: () -> Unit,
 )
 
 private val Ink = Color(0xFF0C1624)
@@ -71,7 +72,7 @@ private val Snow = Color(0xFFF2F6FB)
 private val Mist = Color(0xFF93A8C0)
 
 @Composable
-fun Screen(now: State, hands: Hands) {
+fun Screen(now: State, news: News, hands: Hands) {
     Column(Modifier.fillMaxSize().background(Ink).systemBarsPadding().padding(16.dp)) {
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -79,7 +80,10 @@ fun Screen(now: State, hands: Hands) {
         ) {
             when {
                 now.check != null -> Checking(now.check, hands)
-                now.stage == Stage.Idle -> Ready(now, hands)
+                now.stage == Stage.Idle -> {
+                    news.fresh?.let { Renewal(it, news, hands.renew) }
+                    Ready(now, hands)
+                }
                 else -> Going(now)
             }
         }
@@ -89,6 +93,20 @@ fun Screen(now: State, hands: Hands) {
 }
 
 // ---------------------------------------------------------------------- перед стартом
+
+/** Вышла новая версия: что в ней и кнопка. */
+@Composable
+private fun Renewal(fresh: Fresh, news: News, renew: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Plate).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Words(fresh.news, Snow, 16.sp)
+        val words = news.percent?.let { "Скачиваю… $it %" } ?: "Обновить до ${fresh.name}"
+        Words(words, Sun, 19.sp, Modifier.clickable(role = Role.Button, onClick = renew).padding(vertical = 4.dp), FontWeight.Bold)
+        news.trouble?.let { Words(it, Berry, 15.sp) }
+    }
+}
 
 @Composable
 private fun Ready(now: State, hands: Hands) {
