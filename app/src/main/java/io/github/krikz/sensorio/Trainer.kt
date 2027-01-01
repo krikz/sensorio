@@ -476,7 +476,7 @@ class Trainer(private val context: Context) {
                     work.post { if (thenGo && core != 0L) ride() else stop() }
                 }
             }
-            "gone", "back" -> speak(told.getString("say"))
+            "jump", "gone", "back" -> speak(told.getString("say"))
         }
     }
 

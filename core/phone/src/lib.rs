@@ -351,6 +351,44 @@ mod tests {
         assert!(whole["say"].as_str().unwrap().starts_with("Седьмой спуск: "), "{whole}");
     }
 
+    /// Прыгнул и едет — сказать, а дольше прошлого — так и сказать. Упал после прыжка или прыгает стоя, сбить с доски снег, — промолчать.
+    #[test]
+    fn a_jump_counts_only_when_he_rides_on() {
+        let told = |rides_s: f32, jumps: &[(f32, f32)]| {
+            let mut phone = Phone::new(Sport::Ski, Side::Left);
+            phone.go(0);
+            let mut events = Vec::new();
+            for step in 0..100 * 90 {
+                let second = step as f32 / 100.0;
+                let at_us = 5_000_000 + i64::from(step) * 10_000;
+                let rides = (10.0..rides_s).contains(&second);
+                let pull = jumps.iter().find_map(|&(from, aloft)| match second - from {
+                    since if (-0.2..0.0).contains(&since) => Some(2.2 * G),
+                    since if (0.0..aloft).contains(&since) => Some(0.25 * G),
+                    since if (aloft..aloft + 0.08).contains(&since) => Some(4.0 * G),
+                    _ => None,
+                });
+                let gyro = if rides { swerve(second, 50.0) } else { [0.0; 3] };
+                let pull = pull.unwrap_or(if rides { rough(step) } else { G });
+                phone.moved(Place::Chest, at_us, gyro, [0.0, pull, 0.0]);
+                if step % 20 == 0 {
+                    let lines = phone.run(at_us);
+                    events.extend(lines.iter().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()));
+                }
+            }
+            let jumped: Vec<_> = events.iter().filter(|event| event["is"] == "jump").cloned().collect();
+            (jumped, events.iter().rfind(|event| event["is"] == "run").map(|run| run["rows"][0].clone()))
+        };
+        let (jumped, row) = told(70.0, &[(30.0, 0.8), (40.0, 0.5), (50.0, 1.2)]);
+        println!("{jumped:?}");
+        let said = jumped.iter().map(|event| event["say"].as_str().unwrap().split_once(' ').unwrap().0);
+        assert_eq!(said.collect::<Vec<_>>(), ["Прыжок!", "Прыжок!", "Рекорд!"]);
+        assert!((jumped[0]["seconds"].as_f64().unwrap() - 0.8).abs() < 0.15, "{jumped:?}");
+        assert!(row.unwrap().as_str().unwrap().starts_with("прыжки: 3, самый долгий 1,"));
+        assert!(told(30.9, &[(30.0, 0.8)]).0.is_empty()); // приземлился и лежит
+        assert!(told(10.0, &[(30.0, 0.8), (40.0, 0.8)]).0.is_empty()); // стоит
+    }
+
     /// Двадцать секунд он ещё и машет руками, и куда клонится телефон, не понять. Перестал — видно, и прежние дуги не пропали. А кто не
     /// заваливается вовсе, тот не едет, а толкается ногой.
     #[test]

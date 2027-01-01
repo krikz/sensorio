@@ -68,6 +68,10 @@ pub fn json(event: &Event, sport: Sport, front: Side) -> String {
             let say = if *count == 1 { "Раз".into() } else { in_words(u32::from(*count)) };
             format!("{{\"is\":\"rep\",\"count\":{count},\"say\":\"{say}\",\"marks\":{}}}", marks_json(marks))
         }
+        Event::Jump(seconds, record) => {
+            let say = jumped(*seconds, *record);
+            format!("{{\"is\":\"jump\",\"seconds\":{seconds:.1},\"record\":{record},\"say\":\"{say}\"}}")
+        }
         Event::Run(run) => ridden("run", run, &spoken(run, sport), (true, true), sport, front),
         Event::Descent(number, run) => {
             ridden("descent", run, &descended(*number, run, sport, front), (true, true), sport, front)
@@ -148,9 +152,36 @@ fn in_words(count: u32) -> String {
     }
 }
 
-/// «2,1 секунды»: дробное число всегда просит этой формы.
+/// Сколько летел, от полусекунды до полутора, — словами: так это говорят, и так верно прочтёт любой голос.
+const ALOFT: [&str; 11] = [
+    "Полсекунды",
+    "Шесть десятых секунды",
+    "Семь десятых секунды",
+    "Восемь десятых секунды",
+    "Почти секунда",
+    "Секунда",
+    "Секунда и одна десятая",
+    "Секунда и две десятых",
+    "Секунда и три десятых",
+    "Секунда и четыре десятых",
+    "Полторы секунды",
+];
+
+/// «Прыжок! Восемь десятых секунды в воздухе.»
+fn jumped(seconds: f32, record: bool) -> String {
+    let tenths = (seconds * 10.0).round() as usize;
+    let long = ALOFT.get(tenths.saturating_sub(5)).map_or_else(|| lasted(seconds), |words| (*words).into());
+    format!("{} {long} в воздухе.", if record { "Рекорд!" } else { "Прыжок!" })
+}
+
+/// Сколько длится дуга в среднем.
 fn seconds(arcs: Arcs) -> String {
-    let tenths = (arcs.seconds * 10.0 / f32::from(arcs.count.max(1))).round() as u32;
+    lasted(arcs.seconds / f32::from(arcs.count.max(1)))
+}
+
+/// «2,1 секунды»: дробное число всегда просит этой формы.
+fn lasted(seconds: f32) -> String {
+    let tenths = (seconds * 10.0).round() as u32;
     if tenths.is_multiple_of(10) {
         let whole = tenths / 10;
         format!("{whole} {}", counted(whole, "секунда", "секунды", "секунд"))
@@ -244,6 +275,16 @@ pub fn spoken(run: &Run, sport: Sport) -> String {
 /// Какие дуги, где трясёт и над чем работать.
 fn details(run: &Run, sport: Sport, front: Side) -> String {
     let mut said = String::new();
+    if run.jumps > 0 {
+        let (count, longest) = (u32::from(run.jumps), lasted(run.air_s));
+        let words = counted(count, "прыжок", "прыжка", "прыжков");
+        let best = if count == 1 {
+            format!("{longest} в воздухе")
+        } else {
+            format!("самый долгий — {longest}")
+        };
+        said += &format!(" {} {words}, {best}.", in_words(count));
+    }
     if run.left.count > 0 && run.right.count > 0 {
         let first = if sport == Sport::Board { front } else { Side::Left };
         let arcs = |side: Side| if side == Side::Left { run.left } else { run.right };
@@ -315,7 +356,9 @@ fn set(run: &Run) -> String {
 
 /// Строки итога на экран — в JSON.
 fn shown(run: &Run, sport: Sport, front: Side) -> String {
-    let rows = rows(run, sport).chain(leans(run, sport, front));
+    let jumps =
+        (run.jumps > 0).then(|| format!("прыжки: {}, самый долгий {:.1} с", run.jumps, run.air_s).replace('.', ","));
+    let rows = jumps.into_iter().chain(rows(run, sport)).chain(leans(run, sport, front));
     rows.map(|row| format!("\"{row}\"")).collect::<Vec<_>>().join(",")
 }
 
@@ -406,6 +449,23 @@ mod tests {
     }
 
     #[test]
+    fn a_jump_is_told_in_words() {
+        let told = [0.47, 0.8, 1.02, 1.5, 1.74].map(|seconds| jumped(seconds, false));
+        assert_eq!(
+            told,
+            ["Полсекунды", "Восемь десятых секунды", "Секунда", "Полторы секунды", "1,7 секунды"]
+                .map(|long| format!("Прыжок! {long} в воздухе."))
+        );
+        assert_eq!(jumped(0.9, true), "Рекорд! Почти секунда в воздухе.");
+        let once = Run { jumps: 1, air_s: 0.83, ..run() };
+        assert!(details(&once, Sport::Ski, Side::Left).starts_with(" Один прыжок, 0,8 секунды в воздухе. Влево дуга"));
+        let thrice = Run { jumps: 3, air_s: 1.0, ..run() };
+        let said = descended(1, &thrice, Sport::Board, Side::Left);
+        assert!(said.contains(" поворотов. Три прыжка, самый долгий — 1 секунда. На пятках"), "{said}");
+        assert!(shown(&thrice, Sport::Board, Side::Left).starts_with("\"прыжки: 3, самый долгий 1,0 с\","));
+    }
+
+    #[test]
     fn a_sensor_on_the_board_tells_the_edge() {
         let on = |edge, angle| Arcs { edge: mean(edge), angle: mean(angle), ..arcs(7, 10.5) };
         let run = Run { left: on(41.0, 3.8), right: on(46.0, 11.0), ..Run::default() };
@@ -485,6 +545,7 @@ mod tests {
     fn every_event_is_json() {
         for event in [
             Event::Say("Ниже."),
+            Event::Jump(0.8, true),
             Event::Run(run()),
             Event::Descent(2, run()),
             Event::Fitted { without: [true; PLACES] },
