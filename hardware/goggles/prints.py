@@ -37,6 +37,36 @@ def unrolled(line, radius):
     return [p for p, q in zip(flat, flat[1:] + flat[:1]) if (p - q).Length > 1e-4]
 
 
+def put(doc, name, content):
+    """Записать число в таблицу размеров."""
+    sheet = doc.getObject("Params")
+    sheet.set(sheet.getCellFromAlias(name), content)
+
+
+def stand(doc):
+    """Наклон, при котором оправа стоит и на ушах, и на углах брови, и высота её нижней точки.
+
+    Уши от ширины линзы не зависят, а бровь растёт вместе с ней: при другой ширине и наклон другой.
+    """
+    mesh = MeshPart.meshFromShape(Shape=doc.getObject("Frame").Shape, LinearDeflection=0.1, AngularDeflection=0.3)
+    points = [p.Vector for p in mesh.Points]
+    ears = [p for p in points if abs(p.x) > 84]
+    brow = [p for p in points if 55 < abs(p.x) < 80]
+    sunk = alias(doc, "print_cut") - 0.6
+    best = None
+    for half_degrees in range(80, 141):
+        tilt = math.radians(half_degrees / 2)
+        low_ears = min(p.y * math.cos(tilt) - p.z * math.sin(tilt) for p in ears)
+        low_brow = min(p.y * math.cos(tilt) - p.z * math.sin(tilt) for p in brow)
+        miss = abs(low_brow - low_ears - sunk)
+        if best is None or miss < best[0]:
+            best = (miss, half_degrees / 2, min(low_ears, low_brow))
+    _, degrees, low = best
+    put(doc, "print_tilt", f"={degrees:g} deg")
+    put(doc, "print_low", f"={low:.2f} mm")
+    App.Console.PrintMessage(f"наклон {degrees:g}°\n")
+
+
 def foam_template(doc):
     """Шаблон поролона: лицевой фланец, раскатанный в плоскость."""
     radius = alias(doc, "face_r")
@@ -64,6 +94,7 @@ def export(doc, folder):
 
 def main(doc, folder=None):
     doc.recompute()
+    stand(doc)
     foam_template(doc)
     doc.recompute()
     export(doc, folder or os.path.dirname(doc.FileName))
