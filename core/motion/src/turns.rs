@@ -127,7 +127,7 @@ pub const BY_KNEE: Dip = Dip { down: 45.0, half: 31.5, risen: 20.0, least_us: ST
 pub const BY_THIGH: Dip = Dip { down: 25.0, half: 17.5, risen: 12.0, least_us: STEP_US };
 /// По бедру, которое видит камера, — целиком, а не через карман. На ходу оно наклоняется до 35°, не дальше, и частым приседаниям, раз
 /// в секунду, можно верить. Короче — это один кадр, на котором камера ошиблась.
-pub const BY_EYE: Dip = Dip { down: 45.0, half: 40.0, risen: 20.0, least_us: 450_000 };
+pub const BY_EYE: Dip = Dip { down: 45.0, half: 35.0, risen: 20.0, least_us: 450_000 };
 /// Встал — это и когда от глубины осталась такая доля: телефон в кармане за подход съезжает.
 const RISEN_SHARE: f32 = 0.4;
 
