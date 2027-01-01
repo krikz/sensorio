@@ -8,6 +8,7 @@ use crate::body::{Fitting, Lean, Misfit, Mount, Nose, Place, Pose, Side, PLACES}
 use crate::clock::Clock;
 use crate::coach::{marks, Coach, Mark, Marks, Sport, When, MARKS, RULES, SQUAT_SEEN};
 use crate::height::Height;
+use crate::kind::Kinds;
 use crate::math::{degrees, Quat, Smooth, Vec3};
 use crate::packet;
 use crate::rough::Rough;
@@ -403,6 +404,7 @@ pub struct Trainer {
     snow: Snow,
     early: [Option<Waits>; EARLY],
     rough: Rough,
+    kinds: Kinds,
     /// Прыжки: прошлый, о котором ещё не сказано, и самый долгий с тех пор, как поехал, с.
     air: Air,
     flew: Option<Flight>,
@@ -465,6 +467,7 @@ impl Trainer {
             snow: Snow::default(),
             early: [None; EARLY],
             rough: Rough::default(),
+            kinds: Kinds::default(),
             air: Air::default(),
             flew: None,
             record_s: 0.0,
@@ -508,6 +511,15 @@ impl Trainer {
     /// Где телефон по спутникам: высота, м, и скорость, м/с, раз в секунду. Молчат — решает тряска.
     pub fn placed(&mut self, at_us: i64, metres: f32, speed: f32) {
         self.sky.next(at_us, metres, speed);
+        self.kinds.rode(at_us, speed);
+    }
+
+    /// Куда тянуло датчик последние столько секунд, g, в земных осях: по толчкам вбок видно, куда повернул путь. Слушаем того, кто говорит за
+    /// всё тело.
+    pub fn pushed(&mut self, place: Place, at_us: i64, pull: Vec3, seconds: f32) {
+        if self.middle.is_none_or(|middle| middle == place) {
+            self.kinds.pushed(at_us, pull, seconds);
+        }
     }
 
     /// Как сильно тянет телефон, g: по тряске видно, едет человек, идёт или стоит. Не говорили — повороты считаются всегда.
@@ -888,6 +900,7 @@ impl Trainer {
         let up = self.tracks[self.middle? as usize].at(at_us)?.up();
         self.wobble = self.sway.next(up, yaw, STEP_US as f32 / 1e6);
         let Wobble { into, over, sure, .. } = self.wobble;
+        self.kinds.posed(at_us, yaw, into, STEP_US as f32 / 1e6);
         if sure > LEANS {
             let [left, right] = self.leaned;
             self.leaned = [left.max(over), right.max(-over)];
@@ -932,6 +945,7 @@ impl Trainer {
             Slides::No => {
                 self.early = [None; EARLY];
                 self.sway.forget();
+                self.kinds.forget();
             }
             Slides::Maybe => {}
             Slides::Yes => {
@@ -964,7 +978,9 @@ impl Trainer {
             Now::Done(turn) => {
                 let tilt = self.sway.arcs()[turn.side as usize];
                 let [rough, entry] = [Rough::between, Rough::entry].map(|of| of(&self.rough, turn.from_us, turn.to_us));
-                let turn = Turn { rough, entry, tilt, ..turn };
+                let heels = (self.sport == Sport::Board).then_some(self.front);
+                let kind = self.kinds.arc(turn.side, turn.from_us, turn.to_us, heels);
+                let turn = Turn { rough, entry, tilt, kind, ..turn };
                 let mut marks = self.deepest;
                 let leaned = core::mem::take(&mut self.leaned)[turn.side as usize];
                 let seen = leaned > 0.0 || self.wobble.wide > WOBBLES;

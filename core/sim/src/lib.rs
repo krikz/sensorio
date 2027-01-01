@@ -8,6 +8,7 @@
 mod body;
 mod radio;
 pub mod session;
+pub mod slalom;
 
 pub use body::{Angles, Flaws, Ride, FINE_HZ};
 pub use radio::Air;

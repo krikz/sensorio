@@ -1,6 +1,7 @@
 //! Повороты на склоне и приседания в зале: из одного числа, которое ходит туда-сюда, — отдельные движения.
 
 use crate::body::Side;
+use crate::kind::Kind;
 use crate::math::{Smooth, Vec3};
 
 /// Поворот.
@@ -17,6 +18,8 @@ pub struct Turn {
     pub entry: Option<f32>,
     /// Куда и насколько телефон клонился, пока тело поворачивало, °, в его осях: [`crate::sway`].
     pub tilt: Vec3,
+    /// Каким он вышел: вела доска или скользила, вставал человек на смене канта или приседал.
+    pub kind: Kind,
 }
 
 impl Turn {
@@ -99,6 +102,7 @@ impl Turns {
                 rough: None,
                 entry: None,
                 tilt: Vec3::default(),
+                kind: Kind::default(),
             },
             self.whole,
         );

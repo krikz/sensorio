@@ -22,6 +22,9 @@ const G: f32 = 9.80665;
 /// За столько секунд телефон верит акселерометру: быстрее, чем датчики на ногах. Ему нужен не кант до градуса, а отвес,
 /// который не теряется; на записях настоящих спусков с 8 с он терялся, и треть поворотов вместе с ним.
 const TRUST_S: f32 = 3.0;
+/// А куда толкает вбок, видно лучше, если верить ему дольше: за дугу он сам валится вместе с ногой. С двадцатью секундами толчки сходятся со
+/// спутниками лучше, чем с тремя, десятью и сорока.
+const STEADY_S: f32 = 20.0;
 /// Шаг, с которым телефон считает свой поворот, мкс.
 const STEP_US: i64 = 10_000;
 /// Молчал дольше — ориентация потеряна, начинаем заново.
@@ -34,6 +37,8 @@ const CLOSE_M: f32 = 20.0;
 #[derive(Default)]
 struct Own {
     fusion: Option<Fusion>,
+    /// То же, но акселерометру верит дольше: для толчков вбок.
+    steady: Option<Fusion>,
     last_us: i64,
     /// Начатый шаг: докуда он и что в нём уже набралось — отсчёты, умноженные на их доли шага.
     until_us: i64,
@@ -41,16 +46,20 @@ struct Own {
 }
 
 impl Own {
-    /// Отсчёт — и повороты, которые стали известны.
-    fn next(&mut self, at_us: i64, sample: Sample) -> Vec<(i64, Quat)> {
+    /// Отсчёт — и повороты, которые стали известны, а с ними куда тянуло, g, в земных осях.
+    fn next(&mut self, at_us: i64, sample: Sample) -> Vec<(i64, Quat, Vec3)> {
         if at_us <= self.last_us {
             return Vec::new();
         }
         let silent = at_us - self.last_us > SILENT_US;
         let Some(fusion) = self.fusion.as_mut().filter(|_| !silent) else {
-            let mut fusion = Fusion::trusting(1e6 / STEP_US as f32, TRUST_S);
-            fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
-            *self = Own { fusion: Some(fusion), last_us: at_us, until_us: at_us + STEP_US, sum: Sample::default() };
+            let fusion = |trust_s| {
+                let mut fusion = Fusion::trusting(1e6 / STEP_US as f32, trust_s);
+                fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
+                Some(fusion)
+            };
+            let (fusion, steady) = (fusion(TRUST_S), fusion(STEADY_S));
+            *self = Own { fusion, steady, last_us: at_us, until_us: at_us + STEP_US, sum: Sample::default() };
             return Vec::new();
         };
         let mut known = Vec::new();
@@ -61,7 +70,9 @@ impl Own {
             self.sum.accel = self.sum.accel + sample.accel * share;
             self.last_us = to_us;
             if to_us == self.until_us {
-                known.push((to_us, fusion.next(core::mem::take(&mut self.sum))));
+                let whole = core::mem::take(&mut self.sum);
+                let steady = self.steady.as_mut().map_or(Quat::NONE, |fusion| fusion.next(whole));
+                known.push((to_us, fusion.next(whole), steady.turn(whole.accel)));
                 self.until_us += STEP_US;
             }
         }
@@ -101,8 +112,9 @@ impl Phone {
         let vec = |v: [f32; 3]| Vec3::new(v[0], v[1], v[2]);
         let sample = Sample { gyro: vec(gyro), accel: vec(accel) * (1.0 / G) };
         self.trainer.shook(at_us, sample.accel.norm());
-        for (time, turn) in self.own[place as usize].next(at_us, sample) {
+        for (time, turn, pull) in self.own[place as usize].next(at_us, sample) {
             self.trainer.moved(place, time, turn);
+            self.trainer.pushed(place, time, pull, STEP_US as f32 / 1e6);
         }
     }
 

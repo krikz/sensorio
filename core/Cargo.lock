@@ -146,6 +146,7 @@ version = "0.1.0"
 dependencies = [
  "jni",
  "sensorio-motion",
+ "sensorio-sim",
  "serde_json",
 ]
 
