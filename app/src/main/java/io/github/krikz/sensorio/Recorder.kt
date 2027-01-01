@@ -1,6 +1,7 @@
 package io.github.krikz.sensorio
 
 import android.content.Context
+import android.location.Location
 import java.io.BufferedReader
 import java.io.File
 import java.io.FilterOutputStream
@@ -16,6 +17,7 @@ import kotlin.math.roundToInt
 /**
  * Запись тренировки: по ней ядро и доводят. Строка — вид, время в микросекундах и дальше по виду:
  * `S` — отсчёт телефона (место, гироскоп, акселерометр), `B` — давление воздуха, гПа, `P` — пакет датчика (место, байты),
+ * `L` — где человек, если он включил карту спуска (широта, долгота, высота, м, скорость, м/с, курс, °, точность и точность высоты, м),
  * `C` — началась примерка, `fit`, или дорога, `go`, и кто при этом надет, `E` — что ядро на это ответило.
  *
  * День катания — мегабайт тридцать, а бот в Телеграме берёт файлы до двадцати. Поэтому запись идёт частями, и каждая
@@ -42,6 +44,13 @@ class Recorder(context: Context, private val head: String, private val part: Lon
     }
 
     fun pressure(atUs: Long, hpa: Float) = row('B', atUs, "$hpa")
+
+    fun spot(atUs: Long, spot: Location) {
+        fun tenths(value: Number) = (value.toDouble() * 10).roundToInt() / 10.0
+        val close = if (spot.hasVerticalAccuracy()) tenths(spot.verticalAccuracyMeters) else ""
+        val numbers = listOf(tenths(spot.altitude), tenths(spot.speed), tenths(spot.bearing), tenths(spot.accuracy), close)
+        row('L', atUs, "${spot.latitude},${spot.longitude},${numbers.joinToString(",")}")
+    }
 
     fun packet(atUs: Long, place: Place, bytes: ByteArray) =
         row('P', atUs, "${place.ordinal}," + bytes.joinToString("") { "%02x".format(it) })

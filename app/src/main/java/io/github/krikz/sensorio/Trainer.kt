@@ -28,6 +28,10 @@ class Trainer(private val context: Context) {
     private val voice = Voice(context)
     private val pocket = PocketSensor(context, work, ::pocketMoved, ::pocketPressed)
     private val radio = Radio(context, work, ::found, ::silent, ::packet)
+    private val way = Wayfinder(context, work) { atUs, spot, trip ->
+        record?.spot(atUs, spot)
+        screen.update { it.copy(trip = trip) }
+    }
     private var core = 0L
     private var check = 0L
     private var record: Recorder? = null
@@ -46,6 +50,12 @@ class Trainer(private val context: Context) {
     fun front(left: Boolean) = choose { it.copy(leftFront = left) }
 
     fun pocket(pocket: Pocket) = choose { it.copy(pocket = pocket) }
+
+    /** Писать ли путь; места не разрешили — и карты не будет. */
+    fun mapped(on: Boolean, allowed: Boolean) {
+        choose { it.copy(mapped = on && allowed) }
+        screen.update { it.copy(trouble = if (on && !allowed) "Без места карты не будет: разреши его в настройках." else null) }
+    }
 
     /** Датчик с этим адресом надет сюда; пусто — ни на кого. */
     fun wear(address: String, place: Place?) = choose { old ->
@@ -123,6 +133,7 @@ class Trainer(private val context: Context) {
         sport = Sport.entries[saved.getInt("sport", 0)],
         leftFront = saved.getBoolean("leftFront", true),
         pocket = Pocket.entries[saved.getInt("pocket", 0)],
+        mapped = saved.getBoolean("mapped", false),
         worn = saved.getStringSet("worn", emptySet()).orEmpty().mapNotNull { row ->
             val (address, name, place) = row.split("|").takeIf { it.size == 3 } ?: return@mapNotNull null
             Worn(address, name, place.toIntOrNull()?.let(Place.entries::getOrNull))
@@ -137,6 +148,7 @@ class Trainer(private val context: Context) {
             .putInt("sport", now.sport.ordinal)
             .putBoolean("leftFront", now.leftFront)
             .putInt("pocket", now.pocket.ordinal)
+            .putBoolean("mapped", now.mapped)
             .putStringSet("worn", now.worn.map { "${it.address}|${it.name}|${it.place?.ordinal ?: ""}" }.toSet())
             .apply()
     }
@@ -158,6 +170,7 @@ class Trainer(private val context: Context) {
                 screen.update { it.copy(trouble = "Включи Bluetooth: датчиков не слышно.") }
             }
             PocketService.start(context)
+            if (now.mapped && now.sport != Sport.Squat) way.listen()
             worn = sensors.keys.fold(0) { bits, place -> bits or (1 shl place.ordinal) }
             val known = mounts(sensors)
             thenGo = asked == Stage.Going
@@ -173,7 +186,9 @@ class Trainer(private val context: Context) {
 
     private fun open(sport: Sport, leftFront: Boolean) {
         core = Core.create(sport.ordinal, leftFront)
-        screen.update { it.copy(turns = emptyList(), reps = 0, said = "", report = null, trouble = null, record = emptyList()) }
+        screen.update {
+            it.copy(turns = emptyList(), reps = 0, said = "", report = null, trouble = null, record = emptyList(), trip = null)
+        }
     }
 
     /** Примерка или дорога — ядру, в запись и на экран. */
@@ -196,6 +211,7 @@ class Trainer(private val context: Context) {
         work.removeCallbacks(step)
         work.removeCallbacksAndMessages(play)
         pocket.rest()
+        way.rest()
         radio.dropAll()
         example?.close()
         example = null

@@ -57,8 +57,9 @@ def look() -> List[Seen]:
 
 
 def see(words: str, seconds: float = 20) -> Seen:
-    """Дождаться надписи, которая начинается с этих слов."""
+    """Дождаться надписи, которая начинается с этих слов. Не видно - полистать, как человек: вниз, потом вверх."""
     until = time.monotonic() + seconds
+    looks = 0
     while True:
         page = look()
         for one in page:
@@ -66,6 +67,10 @@ def see(words: str, seconds: float = 20) -> Seen:
                 return one
         if time.monotonic() > until:
             raise AssertionError(f"на экране нет «{words}», а есть: " + "; ".join(one.words for one in page))
+        looks += 1
+        if looks % 3 == 0:
+            low, high = ("1600", "700") if looks % 6 == 3 else ("700", "1600")
+            adb("shell", "input", "swipe", "540", low, "540", high, "300")
         time.sleep(0.5)
 
 

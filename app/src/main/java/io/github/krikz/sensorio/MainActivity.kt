@@ -16,6 +16,9 @@ class MainActivity : ComponentActivity() {
     private val askRadio = registerForActivityResult(RequestMultiplePermissions()) { given ->
         if (given.values.all { it }) trainer().search(true)
     }
+    private val askPlace = registerForActivityResult(RequestMultiplePermissions()) { given ->
+        trainer().mapped(true, given[Manifest.permission.ACCESS_FINE_LOCATION] == true)
+    }
     private var then: (() -> Unit)? = null
     private val askNotice = registerForActivityResult(RequestMultiplePermissions()) { then?.invoke() } // и без неё можно
 
@@ -33,6 +36,7 @@ class MainActivity : ComponentActivity() {
                     sport = trainer::sport,
                     front = trainer::front,
                     pocket = trainer::pocket,
+                    mapped = { on -> if (on) askPlace.launch(PLACE) else trainer.mapped(false, true) },
                     wear = trainer::wear,
                     update = trainer::update,
                     check = trainer::check,
@@ -68,6 +72,11 @@ class MainActivity : ComponentActivity() {
         arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
     } else {
         arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+
+    private companion object {
+        /** Точное место без приблизительного Андроид и не спросит. */
+        val PLACE = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
     }
 
     /** С уведомлением: в нём кнопка «стоп», когда телефон заперт. */
