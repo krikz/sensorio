@@ -41,6 +41,7 @@ fn marks_json(marks: &Marks) -> String {
         ("weight", Mark::Weight),
         ("thigh", Mark::Thigh),
         ("arc", Mark::Arc),
+        ("rough", Mark::Rough),
     ];
     let rows = named.map(|(name, mark)| format!("\"{name}\":{}", number(marks[mark as usize])));
     format!("{{{}}}", rows.join(","))
@@ -144,7 +145,21 @@ fn seconds(arcs: Arcs) -> String {
     }
 }
 
-/// Итог спуска — сказать в наушник: сколько, какие дуги и над чем работать.
+/// Во сколько раз в этих дугах трясёт сильнее, чем в тех, — если заметно и дуг хватает, чтобы судить.
+fn rougher(these: Arcs, those: Arcs) -> Option<&'static str> {
+    let mean = |arcs: Arcs| arcs.rough / f32::from(arcs.count.max(1));
+    if these.count < 5 || those.count < 5 || mean(those) <= 0.0 {
+        return None;
+    }
+    match mean(these) / mean(those) {
+        2.5.. => Some("намного"),
+        1.8.. => Some("вдвое"),
+        1.4.. => Some("в полтора раза"),
+        _ => None,
+    }
+}
+
+/// Итог спуска — сказать в наушник: сколько, какие дуги, где трясёт и над чем работать.
 pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
     if sport == Sport::Squat {
         return set(run);
@@ -159,18 +174,23 @@ pub fn spoken(run: &Run, sport: Sport, front: Side) -> String {
         let first = if sport == Sport::Board { front } else { Side::Left };
         let arcs = |side: Side| if side == Side::Left { run.left } else { run.right };
         let name = |side| match side_name(side, sport, front) {
-            "пятки" => "На пятках",
-            "носки" => "на носках",
-            "влево" => "Влево",
-            _ => "вправо",
+            "пятки" => ("На пятках", "на пятках"),
+            "носки" => ("На носках", "на носках"),
+            "влево" => ("Влево", "влево"),
+            _ => ("Вправо", "вправо"),
         };
         said += &format!(
             " {} дуга {}, {} — {}.",
-            name(first),
+            name(first).0,
             seconds(arcs(first)),
-            name(first.other()),
+            name(first.other()).1,
             seconds(arcs(first.other()))
         );
+        for side in [first, first.other()] {
+            if let Some(times) = rougher(arcs(side), arcs(side.other())) {
+                said += &format!(" {} трясёт {times} сильнее.", name(side).0);
+            }
+        }
     }
     let worst = sport
         .rules()
@@ -222,8 +242,8 @@ mod tests {
     use sensorio_motion::body::PLACES;
 
     fn run() -> Run {
-        let mut run =
-            Run { left: Arcs { count: 7, seconds: 14.7 }, right: Arcs { count: 7, seconds: 9.8 }, ..Run::default() };
+        let arcs = |seconds| Arcs { count: 7, seconds, rough: 1.4 };
+        let mut run = Run { left: arcs(14.7), right: arcs(9.8), ..Run::default() };
         run.kept[0] = (7, 2);
         run.kept[1] = (14, 13);
         run
@@ -239,8 +259,8 @@ mod tests {
         assert_eq!(
             spoken(
                 &Run {
-                    left: Arcs { count: 2, seconds: 4.0 },
-                    right: Arcs { count: 1, seconds: 1.0 },
+                    left: Arcs { count: 2, seconds: 4.0, rough: 0.9 },
+                    right: Arcs { count: 1, seconds: 1.0, rough: 0.1 },
                     ..Run::default()
                 },
                 Sport::Ski,
@@ -248,6 +268,19 @@ mod tests {
             ),
             "Три поворота. Влево дуга 2 секунды, вправо — 1 секунда."
         );
+    }
+
+    #[test]
+    fn a_rough_side_is_named() {
+        let told = [1.8, 2.2, 2.8, 4.0].map(|rough| {
+            let rows = [rough, 1.4].map(|rough| Arcs { count: 7, seconds: 10.5, rough });
+            spoken(&Run { left: rows[0], right: rows[1], ..Run::default() }, Sport::Board, Side::Left)
+        });
+        let arcs = "Четырнадцать поворотов. На пятках дуга 1,5 секунды, на носках — 1,5 секунды.";
+        assert_eq!(told[0], arcs);
+        assert_eq!(told[1], format!("{arcs} На пятках трясёт в полтора раза сильнее."));
+        assert_eq!(told[2], format!("{arcs} На пятках трясёт вдвое сильнее."));
+        assert_eq!(told[3], format!("{arcs} На пятках трясёт намного сильнее."));
     }
 
     #[test]

@@ -48,9 +48,11 @@ pub enum Mark {
     Thigh,
     /// Насколько эта дуга длится дольше прошлой, в другую сторону, %: 100 — поровну. Видно и одному датчику.
     Arc,
+    /// Насколько в ней трясёт сильнее, чем в прошлой, %: 100 — поровну. Видно одному телефону.
+    Rough,
 }
 
-pub const MARKS: usize = 9;
+pub const MARKS: usize = 10;
 
 /// Числа одного момента.
 pub type Marks = [Option<f32>; MARKS];
@@ -65,6 +67,7 @@ const ALL: [Mark; MARKS] = [
     Mark::Arm,
     Mark::Thigh,
     Mark::Arc,
+    Mark::Rough,
 ];
 
 /// Все числа позы. `front` — какая нога впереди на доске.
@@ -84,7 +87,7 @@ pub fn marks(pose: &Pose, sport: Sport, front: Side) -> Marks {
             (one, other) => one.or(other),
         },
         Mark::Thigh => both(&|side| Some(-pose.thigh(side)?.forward)),
-        Mark::Arc => None, // это число поворота, а не позы
+        Mark::Arc | Mark::Rough => None, // это числа поворота, а не позы
     })
 }
 
@@ -120,12 +123,21 @@ const fn rule(name: &'static str, when: When, mark: Mark, need: Need, ask: &'sta
 }
 
 /// Правила по порядку важности. Пороги — по разбору роликов со склона, учебникам и углам двух настоящих спусков
-/// (`sim/tests/slalom.rs`): профи и опытного любителя тренер не одёргивает. Свои записи их ещё подправят.
+/// (`sim/tests/slalom.rs`): профи и опытного любителя тренер не одёргивает. Тряска — по трём живым записям, 929 дуг: вдвое
+/// сильнее прошлой дуги на пятках трясло каждую третью, на носках — одну из шестнадцати. Просьба выходит раз-другой за спуск.
 pub const BOARD: &[Rule] = &[
     rule("колени на пятках", When::Heel, Mark::Knee, Need::AtLeast(35.0), "Ниже. Сядь на стул.", "Вот так, сидишь."),
     rule("задняя рука", When::Turn, Mark::Arm, Need::AtMost(55.0), "Рука. К бедру.", "Рука на месте."),
     rule("таз на носках", When::Toe, Mark::Waist, Need::AtMost(45.0), "Таз вперёд.", "Хорошо, таз над доской."),
     rule("колени на носках", When::Toe, Mark::Knee, Need::AtLeast(35.0), "Мягче колени.", "Колени работают."),
+    rule(
+        "ровно на пятках",
+        When::Heel,
+        Mark::Rough,
+        Need::AtMost(200.0),
+        "На пятках трясёт. Сядь ниже.",
+        "Вот, не трясёт.",
+    ),
     rule("дуга на пятках", When::Heel, Mark::Arc, Need::AtLeast(60.0), "На пятках держи дольше.", "Дуги ровные."),
     rule("дуга на носках", When::Toe, Mark::Arc, Need::AtLeast(60.0), "На носках держи дольше.", "Дуги ровные."),
 ];
@@ -163,7 +175,7 @@ pub const SQUAT_SEEN: &[Rule] = &[
 ];
 
 /// Правил ни в одной таблице не больше.
-pub const RULES: usize = 6;
+pub const RULES: usize = 8;
 
 impl Sport {
     pub fn rules(self) -> &'static [Rule] {
@@ -180,7 +192,7 @@ const QUIET_US: i64 = 5_000_000;
 /// Ту же просьбу — не раньше, мкс.
 const SAME_US: i64 = 15_000_000;
 /// Из скольких последних раз и сколько плохих — повод просить; сколько хороших подряд — повод хвалить. Дуги и у мастера
-/// неровны: одна короткая — ещё не привычка, и просить о них с двух раз — каждый второй раз зря.
+/// неровны: одна короткая или тряская — ещё не привычка, и просить о них с двух раз — каждый второй раз зря.
 const LOOK: (u32, u32) = (3, 2);
 const LOOK_AT_ARCS: (u32, u32) = (4, 3);
 const GOOD: u32 = 2;
@@ -279,7 +291,8 @@ impl Coach {
         }
         let place = (0..self.rules.len()).find(|&place| {
             let tally = &self.tallies[place];
-            let (look, bad) = if self.rules[place].mark == Mark::Arc { LOOK_AT_ARCS } else { LOOK };
+            let arcs = matches!(self.rules[place].mark, Mark::Arc | Mark::Rough);
+            let (look, bad) = if arcs { LOOK_AT_ARCS } else { LOOK };
             let seen = (tally.past & ((1 << look) - 1)).count_ones();
             fresh[place] == Some(false) && !tally.left && seen >= bad
         })?;

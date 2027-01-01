@@ -12,6 +12,8 @@ pub struct Turn {
     /// Когда наклон был наибольшим и каким.
     pub apex_us: i64,
     pub most: f32,
+    /// Насколько трясло посреди поворота, g: [`crate::rough`].
+    pub rough: Option<f32>,
 }
 
 impl Turn {
@@ -79,7 +81,7 @@ impl Turns {
         self.whole = if rise.is_some() { gathered + size * dt } else { 0.0 };
         self.rise = rise.or((size >= self.sight.leave).then_some((side, at_us)));
         let from_us = self.rise.map_or(at_us, |(_, since)| since);
-        let begun = Turn { side, from_us, to_us: at_us, apex_us: at_us, most: size };
+        let begun = Turn { side, from_us, to_us: at_us, apex_us: at_us, most: size, rough: None };
         match &mut self.going {
             None if entered => {
                 self.going = Some(begun);

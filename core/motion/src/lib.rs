@@ -12,6 +12,7 @@ pub mod fusion;
 pub mod height;
 pub mod math;
 pub mod packet;
+pub mod rough;
 pub mod snow;
 pub mod trainer;
 pub mod turns;
