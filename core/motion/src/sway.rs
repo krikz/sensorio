@@ -44,6 +44,8 @@ pub struct Wobble {
     pub sure: f32,
     /// Размах качания вообще, в любую сторону, °.
     pub wide: f32,
+    /// Наклон вдоль пути, поперёк завала, °: к носу — плюс. От обычного положения.
+    pub along: f32,
 }
 
 impl Sway {
@@ -67,13 +69,14 @@ impl Sway {
         }
         let sure = size / most * (self.lately_s / SURE_S).min(1.0);
         let into = lean.dot(self.together) / size;
+        let along = lean.dot(self.together.cross(usual)) / size;
         let [slow_lean, slow_yaw] = &mut self.slow;
         let (flat, left) = (slow_lean.next(into, dt, SLOW_S), slow_yaw.next(yaw, dt, SLOW_S) > 0.0);
         if left != self.left {
             self.flat += FLAT_SHARE * (flat - self.flat);
         }
         self.left = left;
-        Wobble { into, over: into - self.flat, sure, wide }
+        Wobble { into, over: into - self.flat, sure, wide, along }
     }
 
     /// Поворот кончился или его не было: куда и насколько телефон клонился, пока тело поворачивало, °, — влево и вправо. Дальше — с нуля.
@@ -132,6 +135,25 @@ mod tests {
         // на пятках лежит, на носках только присматривается: обычное положение уезжает к пяткам, и без плоской доски вышло бы 30 и 20
         let (left, right, _) = swayed((40.0, 10.0), 25.0, 0.1, Quat::NONE);
         assert!(left > 32.0 && right > -15.0, "{left} {right}");
+    }
+
+    #[test]
+    fn a_tip_to_the_nose_is_told_from_the_lean() {
+        // едет вперёд, по x: заваливается влево и вправо на 25° и за каждую дугу раз подаётся к носу и к хвосту на 6°
+        for pocket in [Quat::NONE, Quat::about(Vec3::new(0.6, 0.0, 0.8), radians(130.0))] {
+            let (mut sway, mut off) = (Sway::default(), 0.0_f32);
+            for step in 0..3000 {
+                let phase = step as f32 * 0.02 * core::f32::consts::TAU / 2.6;
+                let lean = Quat::about(Vec3::new(-1.0, 0.0, 0.0), radians(25.0 * libm::sinf(phase)));
+                let tip = 6.0 * libm::sinf(2.0 * phase);
+                let body = lean * Quat::about(Vec3::new(0.0, 1.0, 0.0), radians(tip));
+                let seen = sway.next((body * pocket).up(), 40.0 * libm::sinf(phase), 0.02);
+                if step > 2000 {
+                    off = off.max((seen.along - tip).abs());
+                }
+            }
+            assert!(off < 2.0, "{off}");
+        }
     }
 
     #[test]

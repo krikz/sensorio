@@ -51,11 +51,13 @@ fn marks_json(marks: &Marks) -> String {
     format!("{{{}}}", rows.join(","))
 }
 
-/// Каким вышел поворот: тело и путь, °, ширина дуги, м, колено на смене канта, °, и на сколько секунд позже тела сменился кант.
+/// Каким вышел поворот: тело и путь, °, ширина дуги, м, колено на смене канта, °, на сколько секунд позже тела сменился кант и ходил ли таз
+/// восьмёркой, °.
 fn kind_json(kind: &Kind) -> String {
     let late = kind.late.map_or("null".into(), |late| format!("{late:.2}"));
+    let eight = kind.eight.map_or("null".into(), |eight| format!("{eight:.1}"));
     let (body, path, radius, bend) = (number(kind.body), number(kind.path), number(kind.radius), number(kind.bend));
-    format!("{{\"body\":{body},\"path\":{path},\"radius\":{radius},\"bend\":{bend},\"late\":{late}}}")
+    format!("{{\"body\":{body},\"path\":{path},\"radius\":{radius},\"bend\":{bend},\"late\":{late},\"eight\":{eight}}}")
 }
 
 /// Событие — строкой JSON.
