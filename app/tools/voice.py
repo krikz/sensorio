@@ -25,6 +25,9 @@ def phrases() -> list:
     found += re.findall(r'Event::Say\(\s*"([^"]+)"', (core / "trainer.rs").read_text(encoding="utf-8"))
     app = (ROOT / "app/src/main/java/io/github/krikz/sensorio/Trainer.kt").read_text(encoding="utf-8")
     found += re.findall(r'voice\.say\("([^"]+)"\)', app)
+    # «Показать тренеру»: просьбы и ответы
+    show = (ROOT / "app/src/main/java/io/github/krikz/sensorio/Show.kt").read_text(encoding="utf-8")
+    found += re.findall(r'"([А-ЯЁ][^"]+[.!])"', show)
     told = (ROOT / "core/phone/src/told.rs").read_text(encoding="utf-8")
     # датчик пропал и нашёлся: «Не слышу датчик {}.» — для каждого места
     places = re.findall(r'Place::\w+ => "([^"]+)"', told)

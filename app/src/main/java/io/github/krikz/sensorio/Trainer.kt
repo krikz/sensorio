@@ -42,6 +42,7 @@ class Trainer(private val context: Context) {
     private var core = 0L
     private var check = 0L
     private var record: Recorder? = null
+    private var show: Show? = null
     private var chargedUs = 0L
     private var example: BufferedReader? = null
 
@@ -84,6 +85,9 @@ class Trainer(private val context: Context) {
         choose { it.copy(lesson = on) }
         if (on) voice.ding() // пусть знает, чего ждать
     }
+
+    /** Попросить ли показать повороты: один раз, с ближайшего «Поехали». */
+    fun show(on: Boolean) = screen.update { it.copy(show = on) }
 
     /** Датчик с этим адресом надет сюда; пусто — ни на кого. */
     fun wear(address: String, place: Place?) = choose { old ->
@@ -243,6 +247,17 @@ class Trainer(private val context: Context) {
             voice.say("Положи телефон в карман штанов и встань прямо.")
         } else {
             voice.say("Поехали.")
+            if (screen.value.show && screen.value.sport == Sport.Board) show = Show().also { ask(it.kind, Kind.Up.ask) }
+        }
+    }
+
+    /** Попросить показать этот вид — и отметить в записи, с какого места его примеры. Показал всё — тренер снова тренер. */
+    private fun ask(kind: Kind?, words: String) {
+        record?.shown(nowUs(), kind)
+        speak(words)
+        if (kind == null) {
+            show = null
+            screen.update { it.copy(show = false) }
         }
     }
 
@@ -254,6 +269,7 @@ class Trainer(private val context: Context) {
         radio.dropAll()
         example?.close()
         example = null
+        show = null
         record?.close()
         val files = record?.files.orEmpty().map { it.name }
         record = null
@@ -485,7 +501,7 @@ class Trainer(private val context: Context) {
     private fun event(line: String, stopped: Boolean = false) {
         val told = JSONObject(line)
         when (told.getString("is")) {
-            "say" -> speak(told.getString("say"))
+            "say" -> if (show == null) speak(told.getString("say")) // нарочно едет по-разному: не поправляем
             "turn" -> {
                 val marks = told.getJSONObject("marks")
                 val row = TurnRow(
@@ -495,7 +511,8 @@ class Trainer(private val context: Context) {
                     if (marks.isNull("knee")) null else marks.getInt("knee"),
                 )
                 screen.update { it.copy(turns = (it.turns + row).takeLast(12)) }
-                if (screen.value.lesson && row.side == HEELS && marks.optDouble("rough") <= SMOOTH) voice.ding()
+                if (show == null && screen.value.lesson && row.side == HEELS && marks.optDouble("rough") <= SMOOTH) voice.ding()
+                show?.turned()?.let(::speak)
             }
             "rep" -> {
                 screen.update { it.copy(reps = told.getInt("count")) }
@@ -506,10 +523,16 @@ class Trainer(private val context: Context) {
                 val slope = drawn.between(told.getLong("from_us"), told.getLong("to_us"))
                 val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) }, slope)
                 screen.update { it.copy(report = report, turns = emptyList()) }
-                if (told.getBoolean("aloud")) voice.say(report.say) // на «Стоп» — только весь спуск, без последнего куска
+                val lifted = told.getString("is") == "descent"
+                // на «Стоп» — только весь спуск, без последнего куска; показывает повороты — вместо счёта скажем, что дальше
+                if (told.getBoolean("aloud") && (lifted || show == null)) voice.say(report.say)
+                if (!stopped) show?.let { asked ->
+                    val words = if (lifted) asked.kind?.ask else asked.stood()
+                    words?.let { ask(asked.kind, it) }
+                }
                 if (example == null) {
                     today(told, slope, stopped)
-                    if (told.getString("is") == "descent") remember(told.getJSONArray("kept"))
+                    if (lifted) remember(told.getJSONArray("kept"))
                 }
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }
