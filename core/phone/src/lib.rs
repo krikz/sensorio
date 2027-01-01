@@ -140,8 +140,8 @@ impl Phone {
             let say = told::spoken(&run, self.sport);
             lines.push(told::ridden("run", &run, &say, (descent.is_none(), sure), self.sport, self.front));
         }
-        if let Some((number, whole)) = descent {
-            lines.push(told::json(&Event::Descent(number, whole), self.sport, self.front));
+        if let Some((number, whole, past)) = descent {
+            lines.push(told::json(&Event::Descent(number, whole, past), self.sport, self.front));
         }
         lines
     }
