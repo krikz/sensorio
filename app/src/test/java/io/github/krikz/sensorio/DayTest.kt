@@ -39,6 +39,25 @@ class DayTest {
         assertEquals(listOf(Descent(5, 9, 3)), Day.read("$today true\n5 9 3", today).descents) // записано прошлой версией
     }
 
+    /** Что оттачивал — видно по каждому спуску и от спуска к спуску. */
+    @Test
+    fun theDrillGrowsFromDescentToDescent() {
+        fun Day.drilled(from: Int, drill: Drill, judged: Int, good: Int) =
+            rode(Descent(minute(from), minute(from + 1), judged, drilled = Drilled(drill, judged, good)), today)
+        val day = Day(today).drilled(0, Drill.Eight, 30, 10).drilled(2, Drill.Eight, 30, 14) // один спуск, с остановкой
+            .drilled(20, Drill.Up, 40, 4)
+            .drilled(40, Drill.Eight, 5, 5) // пяти дуг мало, чтобы судить
+            .drilled(60, Drill.Eight, 50, 34)
+        assertEquals(Drilled(Drill.Eight, 60, 24), day.descents[0].drilled)
+        assertEquals(Drill.Eight to listOf(4, 7), day.progress())
+        assertEquals(null, day.drilled(80, Drill.Up, 3, 3).copy(descents = day.descents.take(2)).progress()) // по разу
+        assertEquals(day, Day.read(day.saved(), today))
+        assertEquals(null, Day(today).rode(0, 2, 30).progress())
+        // посреди спуска взялся за другое — считается новое
+        val changed = Day(today).drilled(0, Drill.Up, 30, 3).drilled(2, Drill.Down, 20, 9).rode(4, 5, 10)
+        assertEquals(Drilled(Drill.Down, 20, 9), changed.descents.single().drilled)
+    }
+
     @Test
     fun theDayOutlivesTheApp() {
         val day = Day(today).rode(0, 2, 30).rode(12, 14, 20)
