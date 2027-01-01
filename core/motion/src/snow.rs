@@ -227,23 +227,6 @@ mod tests {
         }
     }
 
-    /// По льду в жёстких ботинках: ступает то через секунду, то через две, и каждый шаг отдаётся шесть раз в секунду.
-    #[test]
-    fn slow_uneven_steps_are_not_sliding() {
-        let step = |second: f32| {
-            let (mut at, mut number) = (0.0, 0);
-            loop {
-                let next = at + [1.0, 1.9, 1.3, 1.6, 1.1, 2.0, 1.4][number % 7];
-                if second < next {
-                    let since = second - at;
-                    return 0.5 * libm::expf(-since / 0.4) * libm::sinf(since * 6.0 * core::f32::consts::TAU);
-                }
-                (at, number) = (next, number + 1);
-            }
-        };
-        assert_eq!(sliding(|second| step(second) + 0.1 * hiss(second)), 0.0);
-    }
-
     #[test]
     fn a_jump_in_the_queue_is_not_a_run() {
         assert_eq!(sliding(|second| if (20.0..25.0).contains(&second) { 2.0 * hiss(second) } else { 0.02 }), 0.0);

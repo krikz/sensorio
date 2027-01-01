@@ -48,8 +48,7 @@ impl Own {
         let Some(fusion) = self.fusion.as_mut().filter(|_| !silent) else {
             let mut fusion = Fusion::trusting(1e6 / STEP_US as f32, TRUST_S);
             fusion.set_zero(Vec3::default()); // ноль гироскопа Андроид вычитает сам
-            *self =
-                Own { fusion: Some(fusion), last_us: at_us, until_us: at_us + STEP_US, sum: Sample::default() };
+            *self = Own { fusion: Some(fusion), last_us: at_us, until_us: at_us + STEP_US, sum: Sample::default() };
             return Vec::new();
         };
         let mut known = Vec::new();
@@ -212,6 +211,27 @@ mod tests {
         let said = runs[0]["say"].as_str().unwrap();
         println!("{said}");
         assert!(said.starts_with("Двенадцать поворотов."), "{said}");
+    }
+
+    /// Включили камеру, и гироскоп стал отдавать отсчёты вчетверо чаще: повороты от этого быстрее не стали.
+    #[test]
+    fn a_camera_speeds_up_the_gyro_but_not_the_turns() {
+        let mut phone = Phone::new(Sport::Board, Side::Left);
+        phone.go(0);
+        let (mut at_us, mut step, mut most) = (5_000_000, 0, Vec::new());
+        while at_us < 65_000_000 {
+            let second = at_us as f32 / 1e6 - 5.0;
+            phone.moved(Place::Chest, at_us, swerve(second, 50.0), [0.0, rough(step), 0.0]);
+            if at_us % 100_000 == 0 {
+                let told = phone.run(at_us).into_iter();
+                let told = told.map(|line| serde_json::from_str::<serde_json::Value>(&line).unwrap());
+                let turns = told.filter(|event| event["is"] == "turn");
+                most.extend(turns.map(|event| event["most"].as_f64().unwrap()));
+            }
+            (step, at_us) = (step + 1, at_us + if second < 40.0 { 10_000 } else { 2_500 });
+        }
+        // первые повороты ядро ещё присматривается, куда лежит телефон; камера — с двадцатого
+        assert!(most.len() > 25 && most[8..].iter().all(|turn| (turn / most[16] - 1.0).abs() < 0.1), "{most:?}");
     }
 
     /// На пятках ложится на тридцать градусов, на носках — на восемь: об этом и надо сказать.
