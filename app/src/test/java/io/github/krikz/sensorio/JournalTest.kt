@@ -96,8 +96,11 @@ class JournalTest {
         val tapes = Tape.all(home.root)
         assertEquals(listOf("2027-01-01_12-00-00", "2027-01-01_15-00-00"), tapes.map { it.stamp })
         assertEquals(first, tapes[0].date)
-        val counts = tapes.map { tape -> buildList { tape.rows { kind, _, _ -> add(kind) } }.groupingBy { it }.eachCount() }
-        assertEquals(listOf(mapOf('C' to 1, 'L' to 61), mapOf('C' to 1, 'L' to 21)), counts)
+        val (spoilt, whole) = tapes.map { tape -> buildList { tape.rows { kind, _, _ -> add(kind) } }.groupingBy { it }.eachCount() }
+        assertEquals(mapOf('C' to 1, 'L' to 21), whole)
+        assertTrue("$spoilt", spoilt.getValue('L') in 45..61) // пропали только последние строки
+        record("2027-01-01_18-00-00.csv.gz", emptyList()).writeBytes(ByteArray(4_000)) // погас, едва начав
+        Tape.all(home.root).last().rows { _, _, _ -> throw AssertionError() }
 
         val noon = LocalDateTime.of(2027, 1, 1, 12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val slope = tapes[0].slope(noon + 10_000, noon + 40_000)!!

@@ -1,5 +1,6 @@
 package io.github.krikz.sensorio
 
+import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.time.LocalDate
@@ -50,27 +51,24 @@ class Tape(val stamp: String, private val parts: List<File>) {
         return track.between(us(fromMs), us(toMs))
     }
 
-    private fun head(): String? = parts.firstOrNull()?.let { first ->
-        try {
-            Recorder.open(first.inputStream()).use { it.readLine() }
-        } catch (_: IOException) {
-            null
+    private fun head(): String? = parts.firstOrNull()?.let(::opened)?.use { it.readLine() }
+
+    /** Строки подряд — докуда читаются. */
+    fun rows(each: (kind: Char, atUs: Long, rest: String) -> Unit) = parts.forEach { part ->
+        opened(part)?.useLines { lines ->
+            lines.forEach { line ->
+                val comma = line.indexOf(',', 2)
+                val atUs = if (comma < 0) null else line.substring(2, comma).toLongOrNull()
+                if (atUs != null) each(line[0], atUs, line.substring(comma + 1))
+            }
         }
     }
 
-    /** Строки подряд — докуда читается: погас телефон, и хвоста у файла нет. */
-    fun rows(each: (kind: Char, atUs: Long, rest: String) -> Unit) = parts.forEach { part ->
-        try {
-            Recorder.open(part.inputStream()).use { lines ->
-                generateSequence { lines.readLine() }.forEach { line ->
-                    val comma = line.indexOf(',', 2)
-                    val atUs = if (comma < 0) null else line.substring(2, comma).toLongOrNull()
-                    if (atUs != null) each(line[0], atUs, line.substring(comma + 1))
-                }
-            }
-        } catch (_: IOException) {
-            // дальше не читается
-        }
+    /** Телефон погас, едва начав, — и читать нечего: `null`. */
+    private fun opened(part: File): BufferedReader? = try {
+        Recorder.open(part.inputStream())
+    } catch (_: IOException) {
+        null
     }
 
     /** Ядро, которому читают запись. */

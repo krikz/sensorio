@@ -4,7 +4,9 @@ import android.content.Context
 import android.location.Location
 import java.io.BufferedReader
 import java.io.File
+import java.io.FilterInputStream
 import java.io.FilterOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.Writer
@@ -129,6 +131,15 @@ class Recorder(context: Context, private val head: String, private val part: Lon
         }
     }
 
+    /** Испортилось — значит, кончилось. Читает понемногу: вместе с обрывом пропадает всё, что распаковали за тот же раз. */
+    private class Whole(from: InputStream) : FilterInputStream(from) {
+        override fun read(to: ByteArray, at: Int, count: Int): Int = try {
+            super.read(to, at, minOf(count, 512))
+        } catch (_: IOException) {
+            -1
+        }
+    }
+
     companion object {
         private const val SAVE_US = 10_000_000L
         const val STAMP = "yyyy-MM-dd_HH-mm-ss"
@@ -147,7 +158,8 @@ class Recorder(context: Context, private val head: String, private val part: Lon
             return names.filter { it.startsWith(latest) }
         }
 
-        fun open(stream: InputStream): BufferedReader = GZIPInputStream(stream, 1 shl 16).bufferedReader()
+        /** Прочесть запись — докуда она цела: телефон погас посреди дня, и вместо хвоста у неё обрыв или нули. */
+        fun open(stream: InputStream): BufferedReader = Whole(GZIPInputStream(stream, 1 shl 16)).bufferedReader()
 
         fun bytes(hex: String) = ByteArray(hex.length / 2) { at -> hex.substring(at * 2, at * 2 + 2).toInt(16).toByte() }
     }
