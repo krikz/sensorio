@@ -53,6 +53,9 @@ internal object Core {
     /** Голень, бедро — левые и правые, таз, грудь: наклоны вперёд, °; поворот тела, °/с. Не видно — NaN. */
     @JvmStatic external fun drawn(core: Long): FloatArray?
 
+    /** Куда человек давит на доску, от центра стойки, м: к пяткам и к носу. Не знаем — NaN. */
+    @JvmStatic external fun balance(core: Long): FloatArray?
+
     /** Как сидят датчики: сохранить и вернуть. */
     @JvmStatic external fun mounts(core: Long): FloatArray?
 

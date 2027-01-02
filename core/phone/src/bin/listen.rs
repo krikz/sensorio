@@ -81,7 +81,19 @@ fn main() {
         if curve && at_us - drawn_us >= 100_000 {
             drawn_us = at_us;
             let row = phone.drawn().map(|value| if value.is_nan() { String::new() } else { format!("{value:.1}") });
-            println!("#{:.2},{},{:?}", second(at_us), row.join(","), phone.rides(at_us));
+            let sway = phone.swayed().map(|value| format!("{value:.2}"));
+            let spot =
+                phone
+                    .balance()
+                    .map(|value| if value.is_nan() { String::new() } else { format!("{:.1}", value * 100.0) });
+            println!(
+                "#{:.2},{},{},{},{:?}",
+                second(at_us),
+                row.join(","),
+                sway.join(","),
+                spot.join(","),
+                phone.rides(at_us)
+            );
         }
     }
     for told in phone.sum_up() {

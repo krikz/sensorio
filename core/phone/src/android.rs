@@ -196,6 +196,11 @@ extern "system" fn Java_io_github_krikz_sensorio_Core_drawn(env: JNIEnv, _: JCla
 }
 
 #[no_mangle]
+extern "system" fn Java_io_github_krikz_sensorio_Core_balance(env: JNIEnv, _: JClass, handle: jlong) -> jfloatArray {
+    floats(&env, &core(handle).map_or([f32::NAN; 2], |phone| phone.balance()))
+}
+
+#[no_mangle]
 extern "system" fn Java_io_github_krikz_sensorio_Core_mounts(env: JNIEnv, _: JClass, handle: jlong) -> jfloatArray {
     floats(&env, &core(handle).map(|phone| phone.mounts()).unwrap_or_default())
 }

@@ -74,6 +74,9 @@ class Hands(
     val example: () -> Unit,
     val share: (List<String>) -> Unit,
     val renew: () -> Unit,
+    /** Сфотографировать свою доску и отметить на снимке. */
+    val photograph: () -> Unit = {},
+    val marked: (BoardPhoto) -> Unit = {},
 )
 
 internal val Ink = Color(0xFF0C1624)
@@ -160,6 +163,7 @@ private fun Ready(now: State, hands: Hands, open: () -> Unit) {
         Words(words, Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.mapped(!now.mapped) }.padding(vertical = 6.dp))
         now.trip?.let { Words(told(it), Mist, 16.sp) }
     }
+    if (now.sport == Sport.Board) MyBoard(now, hands)
     Sensors(now, hands)
 }
 
@@ -346,6 +350,7 @@ private fun Going(now: State, hands: Hands) {
         now.turns.isNotEmpty() -> Rhythm(now.turns)
         now.report == null -> Words("Поворотов пока нет. Убери телефон в карман и поезжай.", Mist, 16.sp)
     }
+    if (now.sport == Sport.Board && now.stage == Stage.Going) PressesGoing(now)
     if (now.looked == null) now.report?.let { Summary(it) }
     if (now.sport != Sport.Squat && !now.example) Today(now, hands.look)
 }
@@ -471,7 +476,7 @@ private fun Stop(stop: () -> Unit) {
 }
 
 @Composable
-private fun Named(name: String, inside: @Composable () -> Unit) {
+internal fun Named(name: String, inside: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Words(name, Mist, 15.sp)
         inside()

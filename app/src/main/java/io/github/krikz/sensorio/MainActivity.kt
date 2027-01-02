@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.result.contract.ActivityResultContracts.TakePicture
 import androidx.compose.runtime.getValue
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -19,6 +20,7 @@ class MainActivity : ComponentActivity() {
     private val askPlace = registerForActivityResult(RequestMultiplePermissions()) { given ->
         trainer().mapped(true, given[Manifest.permission.ACCESS_FINE_LOCATION] == true)
     }
+    private val snap = registerForActivityResult(TakePicture()) { taken -> if (taken) trainer().photographed() }
     private var then: (() -> Unit)? = null
     private val askNotice = registerForActivityResult(RequestMultiplePermissions()) { then?.invoke() } // и без неё можно
 
@@ -54,6 +56,8 @@ class MainActivity : ComponentActivity() {
                     example = trainer::example,
                     share = ::share,
                     renew = updater()::fetch,
+                    photograph = { snap.launch(FileProvider.getUriForFile(this, "$packageName.records", trainer.boardFile())) },
+                    marked = trainer::marked,
                 ),
             )
         }

@@ -88,6 +88,10 @@ data class State(
     val record: List<String> = emptyList(),
     /** Все записи в телефоне; имя начинается со дня. */
     val records: List<String> = emptyList(),
+    /** Своя доска на снимке; не снимали — пусто. */
+    val board: BoardPhoto? = null,
+    /** Куда давил, десять раз в секунду, последние минуты: рисуется поверх доски. */
+    val presses: List<Press> = emptyList(),
 ) {
     /** Надетые датчики: на каком месте какой. */
     val sensors: Map<Place, Worn>
