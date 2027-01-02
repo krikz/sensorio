@@ -63,8 +63,6 @@ data class State(
     val leftFront: Boolean = true,
     val pocket: Pocket = Pocket.Chest,
     val drill: Drill = Drill.All,
-    /** «Показать тренеру»: с «Поехали» попросит по десять дуг каждого вида. */
-    val show: Boolean = false,
     /** Писать путь: для карты спуска. */
     val mapped: Boolean = false,
     val trip: Trip? = null,
