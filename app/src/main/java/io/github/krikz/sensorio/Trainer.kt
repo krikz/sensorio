@@ -9,7 +9,9 @@ import android.os.HandlerThread
 import android.os.Process
 import android.os.SystemClock
 import java.io.BufferedReader
+import java.io.File
 import java.time.LocalDate
+import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +27,7 @@ class Trainer(private val context: Context) {
     private val thread = HandlerThread("ядро", Process.THREAD_PRIORITY_AUDIO).apply { start() }
     private val work = Handler(thread.looper)
     private val saved = context.getSharedPreferences("trainer", Context.MODE_PRIVATE)
+    private val journal = Journal(File(context.filesDir, "journal.txt"))
     private val screen = MutableStateFlow(remembered())
     val state: StateFlow<State> = screen.asStateFlow()
 
@@ -52,6 +55,10 @@ class Trainer(private val context: Context) {
     /** Нажали «Поехали», а посадки на сегодня нет: сперва примерка, потом сами едем дальше. */
     private var thenGo = false
 
+    init {
+        gather()
+    }
+
     // ------------------------------------------------------------------ что просит экран
 
     fun sport(sport: Sport) = choose { it.copy(sport = sport) }
@@ -66,19 +73,30 @@ class Trainer(private val context: Context) {
         screen.update { it.copy(trouble = if (on && !allowed) "Без места карты не будет: разреши его в настройках." else null) }
     }
 
-    /** Показать сегодняшний спуск ещё раз: его путь помним, пока приложение живо. */
+    /** Показать спуск ещё раз. Путь сегодняшнего помним, пока приложение живо, а прежние лежат в записях. */
     fun look(one: Descent) {
         work.post {
             fun us(ms: Long) = nowUs() - (System.currentTimeMillis() - ms) * 1000
             val slope = track.between(us(one.fromMs), us(one.toMs))
-            if (slope == null) {
-                screen.update { it.copy(trouble = "Путь этого спуска не записан.") }
+            if (slope != null) {
+                looked(one, slope)
                 return@post
             }
-            val turns = counted(one.turns, "поворот", "поворота", "поворотов")
-            val say = "${screen.value.day.descents.indexOf(one) + 1}-й спуск: $turns, ${slope.drop.toInt()} м вниз"
-            screen.update { it.copy(trouble = null, report = Report(say, emptyList(), slope)) }
+            screen.update { it.copy(trouble = null, looked = one, report = Report("Ищу путь в записях…", emptyList())) }
+            quietly {
+                // спуск мог начаться в одной записи и кончиться в следующей
+                val tapes = Tape.all(Recorder.folder(context)).filter { it.beganMs < one.toMs }.takeLast(2)
+                val found = tapes.mapNotNull { it.slope(one.fromMs, one.toMs) }.maxByOrNull { it.metres }
+                work.post { if (screen.value.looked == one) looked(one, found) }
+            }
         }
+    }
+
+    private fun looked(one: Descent, slope: Slope?) {
+        val number = journal.days.firstNotNullOfOrNull { day -> (day.descents.indexOf(one) + 1).takeIf { it > 0 } } ?: 0
+        val turns = counted(one.turns, "поворот", "поворота", "поворотов")
+        val down = slope?.run { ", ${drop.toInt()} м вниз" } ?: ". Путь не записан"
+        screen.update { it.copy(trouble = null, looked = one, report = Report("$number-й спуск: $turns$down", emptyList(), slope)) }
     }
 
     fun drill(one: Drill) {
@@ -162,7 +180,51 @@ class Trainer(private val context: Context) {
 
     // ------------------------------------------------------------------ начало и конец
 
-    private fun remembered() = State(
+    /** То, что подождёт: своей нитью и никому не мешая. */
+    private fun quietly(act: () -> Unit) = thread(isDaemon = true, name = "журнал", priority = Thread.MIN_PRIORITY, block = act)
+
+    /**
+     * Записи, о которых журнал ещё не знает, прослушать потихоньку: те, что были до него, и те, посреди которых телефон погас. День — весь заново: спуск мог
+     * начаться в одной записи и кончиться в следующей.
+     */
+    private fun gather() {
+        val known = saved.getStringSet("heard", null).orEmpty()
+        val tapes = Tape.all(Recorder.folder(context))
+        val dates = tapes.filter { it.stamp !in known }.map { it.date }.toSet()
+        val fresh = tapes.filter { it.date in dates }
+        if (fresh.isEmpty()) return
+        quietly {
+            fresh.forEachIndexed { at, tape ->
+                screen.update { it.copy(gathering = at + 1 to fresh.size) }
+                val heard = tape.heard()
+                work.post {
+                    if (heard != null) keep(journal.of(tape.date).relearned(heard))
+                    told(tape.stamp)
+                }
+            }
+            screen.update { it.copy(gathering = null) }
+        }
+    }
+
+    /** Об этой записи журнал уже знает. */
+    private fun told(stamp: String) {
+        val there = Tape.all(Recorder.folder(context)).map { it.stamp }.toSet()
+        saved.edit().putStringSet("heard", saved.getStringSet("heard", null).orEmpty().intersect(there) + stamp).apply()
+    }
+
+    private fun keep(day: Day) {
+        journal.keep(day)
+        screen.update { it.copy(day = journal.of(LocalDate.now()), journal = journal.days) }
+    }
+
+    private fun remembered(): State {
+        // прежние версии помнили один день и не в журнале
+        Day.parse(saved.getString("day", null))?.let { if (journal.of(it.date).descents.isEmpty()) journal.keep(it) }
+        saved.edit().remove("day").apply()
+        return chosen().copy(day = journal.of(LocalDate.now()), journal = journal.days)
+    }
+
+    private fun chosen() = State(
         sport = Sport.entries[saved.getInt("sport", 0)],
         leftFront = saved.getBoolean("leftFront", true),
         pocket = Pocket.entries[saved.getInt("pocket", 0)],
@@ -174,7 +236,8 @@ class Trainer(private val context: Context) {
             Worn(address, name, place.toIntOrNull()?.let(Place.entries::getOrNull))
         },
         record = Recorder.last(context),
-        day = Day.read(saved.getString("day", null), LocalDate.now()),
+        records = Recorder.all(context),
+        day = Day(LocalDate.now()),
     )
 
     private fun choose(change: (State) -> State) {
@@ -226,7 +289,7 @@ class Trainer(private val context: Context) {
     private fun open(sport: Sport, leftFront: Boolean) {
         core = Core.create(sport.ordinal, leftFront)
         screen.update {
-            it.copy(turns = emptyList(), reps = 0, said = "", report = null, trouble = null, record = emptyList(), trip = null)
+            it.copy(turns = emptyList(), reps = 0, said = "", report = null, looked = null, trouble = null, record = emptyList(), trip = null)
         }
     }
 
@@ -284,12 +347,19 @@ class Trainer(private val context: Context) {
         example = null
         show = null
         record?.close()
+        record?.let { told(it.stamp) }
         val files = record?.files.orEmpty().map { it.name }
         record = null
         Core.free(core)
         core = 0L
         screen.update { old ->
-            old.copy(stage = Stage.Idle, example = false, record = files, worn = old.worn.map { it.copy(alive = false) })
+            old.copy(
+                stage = Stage.Idle,
+                example = false,
+                record = files,
+                records = Recorder.all(context),
+                worn = old.worn.map { it.copy(alive = false) },
+            )
         }
     }
 
@@ -536,7 +606,7 @@ class Trainer(private val context: Context) {
                 val rows = told.getJSONArray("rows")
                 val slope = drawn.between(told.getLong("from_us"), told.getLong("to_us"))
                 val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) }, slope)
-                screen.update { it.copy(report = report, turns = emptyList()) }
+                screen.update { it.copy(report = report, looked = null, turns = emptyList()) }
                 val lifted = told.getString("is") == "descent"
                 // на «Стоп» — только весь спуск, без последнего куска; показывает повороты — вместо счёта скажем, что дальше
                 if (told.getBoolean("aloud") && (lifted || show == null)) voice.say(report.say)
@@ -560,35 +630,27 @@ class Trainer(private val context: Context) {
                 }
             }
             "jump" -> {
-                drawn.jumped(nowUs() - LANDED_US)
+                drawn.jumped(nowUs() - Tape.LANDED_US)
                 speak(told.getString("say"))
             }
             "gone", "back" -> speak(told.getString("say"))
         }
     }
 
-    /** Что он оттачивал и как вышло: в `kept` это первая пара. */
-    private fun drilled(told: JSONObject): Drilled? = screen.value.run {
-        val kept = told.getJSONArray("kept")
-        Drilled(drill, kept.getInt(0), kept.getInt(1)).takeIf { sport == Sport.Board && drill != Drill.All && it.judged > 0 }
-    }
+    private fun drilled(told: JSONObject): Drilled? = screen.value.run { if (sport == Sport.Board) Drilled.told(told, drill) else null }
 
     /** Проехал отрезок или уехал на подъёмнике — в сегодняшний счёт. Нажал «Стоп» — ещё не уехал: может, поедет дальше. */
     private fun today(told: JSONObject, slope: Slope?, stopped: Boolean, drilled: Drilled?) {
-        fun clock(us: Long) = System.currentTimeMillis() - (nowUs() - us) / 1000
         val day = screen.value.day
         val now = when {
-            told.getString("is") == "run" && told.getBoolean("sure") -> {
-                val (from, to) = clock(told.getLong("from_us")) to clock(told.getLong("to_us"))
-                val high = slope?.run { low.toInt()..top.toInt() } ?: IntRange.EMPTY
-                val fastest = ((slope?.fastest ?: 0f) * 3.6f).toInt()
-                day.rode(Descent(from, to, told.getInt("turns"), high, fastest, drilled), LocalDate.now())
+            told.getString("is") == "run" -> {
+                val piece = Descent.told(told, slope, drilled) { us -> System.currentTimeMillis() - (nowUs() - us) / 1000 }
+                day.rode(piece ?: return, LocalDate.now())
             }
-            told.getString("is") == "descent" && !stopped -> day.lifted()
+            !stopped -> day.lifted()
             else -> return
         }
-        screen.update { it.copy(day = now) }
-        saved.edit().putString("day", now.saved()).apply()
+        keep(now)
         Core.already(core, now.done)
     }
 
@@ -611,9 +673,6 @@ class Trainer(private val context: Context) {
         const val MOUNT = 9
         const val STEP_MS = 100L
         const val CHARGE_US = 300_000_000L
-
-        /** О прыжке ядро говорит не сразу: сперва смотрит, поехал ли он дальше. */
-        const val LANDED_US = 2_250_000L
 
         // состояние из объявления датчика, firmware/src/link.c
         const val PLUGGED = 1

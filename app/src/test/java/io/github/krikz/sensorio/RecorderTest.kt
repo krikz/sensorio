@@ -1,6 +1,7 @@
 package io.github.krikz.sensorio
 
 import android.content.ContextWrapper
+import java.io.File
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,6 +36,19 @@ class RecorderTest {
         val written = parts.flatten().filter { it.startsWith("S,") }
         assertEquals(List(60_000) { 10_000L * it }, written.map { it.split(",")[1].toLong() })
         assertTrue(written[0], Regex("S,0,5(,0\\.\\d{1,3}){3}(,9\\.\\d{1,2}){3}").matches(written[0]))
+    }
+
+    /** Спуски — в журнале, а записи живут, пока всех вместе не набралось слишком много: первыми уходят старые. */
+    @Test
+    fun oldRecordsLeaveOnlyWhenThereIsNoRoom() {
+        val folder = Recorder.folder(phone).apply { mkdirs() }
+        (1..30).forEach { File(folder, "2026-12-%02d_10-00-00.csv.gz".format(it)).writeBytes(ByteArray(1_000)) }
+        Recorder(phone, "Board").close()
+        assertEquals(31, Recorder.all(phone).size)
+        Recorder(phone, "Board", room = 10_500).close()
+        val left = Recorder.all(phone).filter { it.startsWith("2026") }
+        assertEquals("$left", 10, left.size)
+        assertEquals("2026-12-21_10-00-00.csv.gz", left.first())
     }
 
     @Test
