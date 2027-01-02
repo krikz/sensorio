@@ -505,7 +505,8 @@ private fun <T> Choice(all: List<T>, chosen: T, name: (T) -> String, choose: (T)
                             .clickable(role = Role.RadioButton) { choose(one) }.padding(vertical = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Words(name(one), if (on) Ink else Snow, 17.sp, weight = if (on) FontWeight.Bold else FontWeight.Normal)
+                        val weight = if (on) FontWeight.Bold else FontWeight.Normal
+                        Words(name(one), if (on) Ink else Snow, 17.sp, weight = weight, align = TextAlign.Center)
                     }
                 }
             }

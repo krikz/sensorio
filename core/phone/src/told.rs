@@ -306,7 +306,8 @@ fn blind(run: &Run) -> &'static str {
     match run.drill.filter(|_| run.kept[0].0 == 0 && run.turns() >= LINKED) {
         Some(Drill::Eight | Drill::Up | Drill::Down) => " Ног не вижу: телефон — в карман штанов.",
         Some(Drill::Carve) => " Пути не вижу: спутников не слышно.",
-        Some(Drill::Heels) | None => "",
+        Some(Drill::CarveUp | Drill::CarveDown) => " Не вижу ног или пути: нужны карман штанов и спутники.",
+        Some(Drill::Heels | Drill::Lay) | None => "",
     }
 }
 

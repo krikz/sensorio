@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
                     pocket = trainer::pocket,
                     drill = { one ->
                         trainer.drill(one)
-                        if (one == Drill.Carve) mapForCarving()
+                        if (one.path) mapForCarving()
                     },
                     show = { on ->
                         trainer.show(on)

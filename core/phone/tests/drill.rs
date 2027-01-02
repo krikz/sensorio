@@ -3,7 +3,7 @@
 
 use sensorio::Phone;
 use sensorio_motion::body::{Place, Side};
-use sensorio_motion::coach::{Drill, Sport, CARVE, DOWN, EIGHT, UP};
+use sensorio_motion::coach::{Drill, Sport, CARVE, DOWN, EIGHT, LAY, UP};
 use sensorio_sim::{Angles, Dice, Flaws, Ride};
 
 /// До спуска стоит столько секунд, дуга длится столько, и едет он столько метров в секунду; телефон меряет столько раз в секунду.
@@ -21,11 +21,13 @@ struct Rider {
     eight: [f64; 2],
     /// Ширина дуги, м.
     radius: f64,
+    /// Насколько заваливается, °.
+    lean: f64,
     /// Где телефон.
     place: Place,
 }
 
-const PLAIN: Rider = Rider { work: 0.0, eight: [0.0; 2], radius: 11.5, place: Place::Pelvis };
+const PLAIN: Rider = Rider { work: 0.0, eight: [0.0; 2], radius: 11.5, lean: 28.0, place: Place::Pelvis };
 
 impl Rider {
     /// События спуска в сорок пять дуг.
@@ -39,7 +41,7 @@ impl Rider {
             }
             let phase = std::f64::consts::PI * since / ARC_S;
             let knee = 45.0 + self.work / 2.0 * (2.0 * phase).cos();
-            let shank = 10.0 + 28.0 * phase.sin() + (knee - 45.0) / 3.0;
+            let shank = 10.0 + self.lean * phase.sin() + (knee - 45.0) / 3.0;
             Angles {
                 shank: [shank; 2],
                 thigh: [shank - knee; 2],
@@ -156,6 +158,32 @@ fn an_arc_as_wide_as_the_sidecut_is_a_carve() {
         let (good, bad, said, _) = heard(&Rider { radius, ..PLAIN }.rides(Some(Drill::Carve)));
         assert!(good <= 2 && bad >= 30 && said[0] == rule.ask, "{radius}: {good} {bad} {said:?}");
     }
+}
+
+/// Карвинг с разгрузкой — и то и другое сразу: только режет или только встаёт — просит о том, чего не хватает.
+#[test]
+fn a_carve_with_an_unloading_is_both_at_once() {
+    let carves = Rider { radius: 8.5, ..PLAIN };
+    let (good, bad, said, summary) = heard(&Rider { work: -40.0, ..carves }.rides(Some(Drill::CarveUp)));
+    assert!(good >= 30 && bad <= 4 && said.is_empty(), "{good} {bad} {said:?}");
+    assert!(summary.contains(&format!(" Карвинг с разгрузкой вверх — {good} из {}.", good + bad)), "{summary}");
+    let (good, bad, ..) = heard(&Rider { work: 40.0, ..carves }.rides(Some(Drill::CarveDown)));
+    assert!(good >= 30 && bad <= 4, "{good} {bad}");
+    for (rider, ask) in [(carves, UP[0].ask), (Rider { radius: 25.0, work: -40.0, ..PLAIN }, CARVE[1].ask)] {
+        let (good, bad, said, _) = heard(&rider.rides(Some(Drill::CarveUp)));
+        assert!(good <= 2 && bad >= 30, "{good} {bad}");
+        assert!(!said.is_empty() && said.iter().all(|words| words == ask), "{said:?}");
+    }
+}
+
+/// Лёг почти на снег — вышла укладка; катается, как всегда, — просит глубже.
+#[test]
+fn lying_down_is_deeper_than_usual() {
+    let (good, bad, said, summary) = heard(&Rider { lean: 55.0, radius: 4.0, ..PLAIN }.rides(Some(Drill::Lay)));
+    assert!(good >= 30 && bad <= 4 && said.is_empty(), "{good} {bad} {said:?}");
+    assert!(summary.contains(" Укладка — "), "{summary}");
+    let (good, bad, said, _) = heard(&PLAIN.rides(Some(Drill::Lay)));
+    assert!(good == 0 && bad >= 30 && said.iter().all(|words| words == LAY[0].ask), "{good} {bad} {said:?}");
 }
 
 /// Ничего не выбрал — о видах ни слова. С груди колена не видно — так и скажет.
