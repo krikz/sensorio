@@ -35,8 +35,10 @@ class DayTest {
         val day = pieces.fold(Day(today)) { day, piece -> day.rode(piece, today) }.lifted().rode(20, 22, 10)
         assertEquals(listOf(Descent(minute(0), minute(5), 50, 1670..2250, 57), Descent(minute(20), minute(22), 10)), day.descents)
         assertEquals(580, day.drop)
-        assertEquals(day, Day.read(day.saved(), today))
-        assertEquals(listOf(Descent(5, 9, 3)), Day.read("$today true\n5 9 3", today).descents) // записано прошлой версией
+        assertEquals(day, Day.parse(day.saved()))
+        assertEquals(listOf(Descent(5, 9, 3)), Day.parse("$today true\n5 9 3")?.descents) // записано прежними версиями
+        val drilled = Descent(5, 9, 30, 1670..1970, 57, Drilled(Drill.Up, 20, 4))
+        assertEquals(listOf(drilled), Day.parse("$today true\n5 9 30 1670 1970 57 ${Drill.Up.ordinal} 20 4")?.descents)
     }
 
     /** Что оттачивал — видно по каждому спуску и от спуска к спуску. */
@@ -51,7 +53,7 @@ class DayTest {
         assertEquals(Drilled(Drill.Eight, 60, 24), day.descents[0].drilled)
         assertEquals(Drill.Eight to listOf(4, 7), day.progress())
         assertEquals(null, day.drilled(80, Drill.Up, 3, 3).copy(descents = day.descents.take(2)).progress()) // по разу
-        assertEquals(day, Day.read(day.saved(), today))
+        assertEquals(day, Day.parse(day.saved()))
         assertEquals(null, Day(today).rode(0, 2, 30).progress())
         // посреди спуска взялся за другое — считается новое
         val changed = Day(today).drilled(0, Drill.Up, 30, 3).drilled(2, Drill.Down, 20, 9).rode(4, 5, 10)
@@ -61,11 +63,10 @@ class DayTest {
     @Test
     fun theDayOutlivesTheApp() {
         val day = Day(today).rode(0, 2, 30).rode(12, 14, 20)
-        assertEquals(day, Day.read(day.saved(), today))
-        assertEquals(day.lifted(), Day.read(day.lifted().saved(), today))
-        assertEquals(Day(today.plusDays(1)), Day.read(day.saved(), today.plusDays(1)))
+        assertEquals(day, Day.parse(day.saved()))
+        assertEquals(day.lifted(), Day.parse(day.lifted().saved()))
         assertEquals(1, day.rode(Descent(minute(1500), minute(1501), 5), today.plusDays(1)).descents.size)
-        listOf(null, "", "мусор", "2027-01-01 true\n1 2").forEach { assertEquals(Day(today), Day.read(it, today)) }
+        listOf(null, "", "мусор", "2027-01-01 true\n1 2").forEach { assertEquals(null, Day.parse(it)) }
     }
 
     @Test
