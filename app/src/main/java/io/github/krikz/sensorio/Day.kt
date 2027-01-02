@@ -4,6 +4,7 @@ import java.time.LocalDate
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import org.json.JSONObject
 
 /** Что оттачивал: о скольких дугах тренер судил и в скольких вышло. */
 data class Drilled(val drill: Drill, val judged: Int, val good: Int) {
@@ -12,6 +13,14 @@ data class Drilled(val drill: Drill, val judged: Int, val good: Int) {
         next == null -> this
         next.drill == drill -> Drilled(drill, judged + next.judged, good + next.good)
         else -> next
+    }
+
+    companion object {
+        /** Как вышло то, что он оттачивал, — из события ядра: в `kept` это первая пара. */
+        fun told(event: JSONObject, drill: Drill): Drilled? {
+            val kept = event.getJSONArray("kept")
+            return Drilled(drill, kept.getInt(0), kept.getInt(1)).takeIf { drill != Drill.All && it.judged > 0 }
+        }
     }
 }
 
@@ -37,10 +46,20 @@ data class Descent(
         val worked = drilled?.and(next.drilled) ?: next.drilled
         return Descent(fromMs, next.toMs, turns + next.turns, both, max(fastest, next.fastest), worked)
     }
+
+    companion object {
+        /** Кусок спуска из события ядра `run`; повороты ли это, оно не уверено — `null`. [clock] — из времени ядра, мкс, в мс от 1970 года. */
+        fun told(event: JSONObject, slope: Slope?, drilled: Drilled?, clock: (Long) -> Long): Descent? {
+            if (!event.getBoolean("sure")) return null
+            val high = slope?.run { low.toInt()..top.toInt() } ?: IntRange.EMPTY
+            val fastest = ((slope?.fastest ?: 0f) * 3.6f).toInt()
+            return Descent(clock(event.getLong("from_us")), clock(event.getLong("to_us")), event.getInt("turns"), high, fastest, drilled)
+        }
+    }
 }
 
 /**
- * Спуски одного дня: переживают и «Стоп», и перезапуск. Спуск — от подъёмника до подъёмника, как в ядре: постоял посреди горы или нажал
+ * Спуски одного дня, страница [Journal]: переживают и «Стоп», и перезапуск. Спуск — от подъёмника до подъёмника, как в ядре: постоял посреди горы или нажал
  * «Стоп» и поехал дальше — он всё тот же. [open] — последний, может быть, ещё не кончился.
  */
 data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), val open: Boolean = false) {
@@ -48,6 +67,7 @@ data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), v
     val done: Int get() = if (open) descents.size - 1 else descents.size
     val turns: Int get() = descents.sumOf { it.turns }
     val drop: Int get() = descents.sumOf { it.drop }
+    val fastest: Int get() = descents.maxOfOrNull { it.fastest } ?: 0
 
     /** Как от спуска к спуску шло то, что он оттачивал последним, — сколько дуг из десяти. Спуск, где судили меньше восьми, — не показатель. */
     fun progress(): Pair<Drill, List<Int>>? {
@@ -68,13 +88,23 @@ data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), v
     /** Он уже на подъёмнике. */
     fun lifted(): Day = copy(open = false)
 
-    /** Вчерашнее сегодня ни к чему. */
+    /** Запись прослушали заново: что об этом времени знали раньше, уже неважно. */
+    fun relearned(heard: Heard): Day {
+        val before = descents.filter { it.toMs <= heard.fromMs }
+        val after = descents.filter { it.fromMs >= heard.toMs }
+        val told = heard.pieces.fold(Day(date, before, open = before.isNotEmpty())) { day, one ->
+            if (one == null) day.lifted() else day.rode(one, date)
+        }
+        return Day(date, told.descents + after, if (after.isEmpty()) told.open else open)
+    }
+
+    /** Вчерашнее — уже в журнале. */
     fun on(today: LocalDate): Day = if (date == today) this else Day(today)
 
     /** Одной строкой, чтобы сохранить. */
     fun saved(): String =
         (listOf("$date $open") + descents.map { one ->
-            val worked = one.drilled?.run { " ${drill.ordinal} $judged $good" }.orEmpty()
+            val worked = one.drilled?.run { " ${drill.name} $judged $good" }.orEmpty()
             one.run { "$fromMs $toMs $turns ${high.first} ${high.last} $fastest" } + worked
         }).joinToString("\n")
 
@@ -83,18 +113,19 @@ data class Day(val date: LocalDate, val descents: List<Descent> = emptyList(), v
         private const val LIFT_MS = 240_000L
         private const val ENOUGH = 8
 
-        /** Сохранённое, если оно сегодняшнее и целое. */
-        fun read(saved: String?, today: LocalDate): Day = runCatching {
-            val rows = saved.orEmpty().lines().map { it.split(" ") }
+        /** Сохранённый день; строка испорчена — `null`. */
+        fun parse(saved: String?): Day? = runCatching {
+            val rows = saved.orEmpty().trim().lines().map { it.split(" ") }
             val descents = rows.drop(1).map { row ->
-                val (low, top, fastest) = row.drop(3).map { it.toInt() }.ifEmpty { listOf(1, 0, 0) } // прежние версии писали только повороты
-                val worked = row.drop(6).map { it.toInt() }.takeIf { it.size == 3 }?.let { (drill, judged, good) ->
-                    Drilled(Drill.entries[drill], judged, good)
+                val (low, top, fastest) = row.drop(3).take(3).map { it.toInt() }.ifEmpty { listOf(1, 0, 0) } // прежние писали только повороты
+                val worked = row.drop(6).takeIf { it.size == 3 }?.let { (drill, judged, good) ->
+                    // прежние версии писали не имя, а номер
+                    Drilled(drill.toIntOrNull()?.let { Drill.entries[it] } ?: Drill.valueOf(drill), judged.toInt(), good.toInt())
                 }
                 Descent(row[0].toLong(), row[1].toLong(), row[2].toInt(), low..top, fastest, worked)
             }
-            Day(LocalDate.parse(rows[0][0]), descents, rows[0][1].toBoolean()).on(today)
-        }.getOrDefault(Day(today))
+            Day(LocalDate.parse(rows[0][0]), descents, rows[0][1].toBoolean())
+        }.getOrNull()
     }
 }
 

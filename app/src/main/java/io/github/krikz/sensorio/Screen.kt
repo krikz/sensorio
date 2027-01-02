@@ -1,5 +1,6 @@
 package io.github.krikz.sensorio
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,14 +48,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Что экран умеет просить. */
@@ -78,32 +76,36 @@ class Hands(
     val renew: () -> Unit,
 )
 
-private val Ink = Color(0xFF0C1624)
-private val Plate = Color(0xFF16253A)
-private val Sun = Color(0xFFFFC832)
-private val Grass = Color(0xFF38D682)
-private val Berry = Color(0xFFFF5C50)
-private val Snow = Color(0xFFF2F6FB)
-private val Mist = Color(0xFF93A8C0)
+internal val Ink = Color(0xFF0C1624)
+internal val Plate = Color(0xFF16253A)
+internal val Sun = Color(0xFFFFC832)
+internal val Grass = Color(0xFF38D682)
+internal val Berry = Color(0xFFFF5C50)
+internal val Snow = Color(0xFFF2F6FB)
+internal val Mist = Color(0xFF93A8C0)
 
 @Composable
 fun Screen(now: State, news: News, hands: Hands) {
+    var opened by rememberSaveable { mutableStateOf(false) }
+    val reading = opened && now.stage == Stage.Idle && now.check == null
+    BackHandler(reading) { opened = false }
     Column(Modifier.fillMaxSize().background(Ink).systemBarsPadding().padding(16.dp)) {
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(if (reading) rememberScrollState() else rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             when {
                 now.check != null -> Checking(now.check, hands)
+                reading -> Book(now, hands)
                 now.stage == Stage.Idle -> {
                     news.fresh?.let { Renewal(it, news, hands.renew) }
-                    Ready(now, hands)
+                    Ready(now, hands) { opened = true }
                 }
                 else -> Going(now, hands)
             }
         }
         now.trouble?.let { Words(it, Berry, 17.sp, Modifier.padding(vertical = 8.dp)) }
-        Buttons(now, hands)
+        if (reading) Big("Закрыть", Plate, Snow, Modifier.clickable(role = Role.Button) { opened = false }) else Buttons(now, hands)
     }
 }
 
@@ -124,10 +126,13 @@ private fun Renewal(fresh: Fresh, news: News, renew: () -> Unit) {
 }
 
 @Composable
-private fun Ready(now: State, hands: Hands) {
+private fun Ready(now: State, hands: Hands, open: () -> Unit) {
     Words("Sensorio", Snow, 30.sp, weight = FontWeight.Bold)
-    now.report?.let { Summary(it) }
-    if (now.sport != Sport.Squat) Today(now.day, hands.look)
+    if (now.looked == null) now.report?.let { Summary(it) }
+    if (now.sport != Sport.Squat) {
+        Today(now, hands.look)
+        ToBook(now, open)
+    }
     if (now.record.isNotEmpty()) {
         Words("Отправить запись", Sun, 17.sp, Modifier.clickable(role = Role.Button) { hands.share(now.record) }.padding(vertical = 6.dp))
     }
@@ -222,7 +227,7 @@ private fun SensorRow(one: Worn, wear: (Place?) -> Unit, check: () -> Unit, upda
 }
 
 @Composable
-private fun Summary(report: Report) {
+internal fun Summary(report: Report) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Plate).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -341,37 +346,21 @@ private fun Going(now: State, hands: Hands) {
         now.turns.isNotEmpty() -> Rhythm(now.turns)
         now.report == null -> Words("Поворотов пока нет. Убери телефон в карман и поезжай.", Mist, 16.sp)
     }
-    now.report?.let { Summary(it) }
-    if (now.sport != Sport.Squat && !now.example) Today(now.day, hands.look)
+    if (now.looked == null) now.report?.let { Summary(it) }
+    if (now.sport != Sport.Squat && !now.example) Today(now, hands.look)
 }
 
-/**
- * Спуски за сегодня, последний сверху: «3. 13:40 — 198 поворотов за 8 минут, 570 м вниз, до 57 км/ч, восьмёрка 41 из 60». Нажал — увидел его
- * склон. Оттачивал одно и то же не раз — видно, растёт ли: «Восьмёрка: 4 → 5 → 7 из десяти».
- */
+/** Спуски за сегодня. Нажал на спуск — увидел его склон. */
 @Composable
-private fun Today(day: Day, look: (Descent) -> Unit) {
+private fun Today(now: State, look: (Descent) -> Unit) {
+    val day = now.day
     if (day.date != LocalDate.now() || day.descents.isEmpty()) return
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val descents = counted(day.descents.size, "спуск", "спуска", "спусков")
-        val down = if (day.drop > 0) ", ${way(day.drop.toFloat())} вниз" else ""
-        Words("Сегодня: $descents, ${turns(day.turns)}$down", Snow, 18.sp, weight = FontWeight.Bold)
-        day.progress()?.let { (drill, tens) ->
-            val name = drill.title.replaceFirstChar { it.uppercase() }
-            Words("$name: ${tens.joinToString(" → ")} из десяти", if (tens.last() > tens.first()) Grass else Sun, 17.sp)
-        }
-        day.descents.withIndex().reversed().forEach { (number, one) ->
-            val began = Instant.ofEpochMilli(one.fromMs).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("H:mm"))
-            val minutes = ((one.toMs - one.fromMs) / 60_000f).roundToInt().coerceAtLeast(1)
-            val seen = (if (one.drop > 0) ", ${one.drop} м вниз" else "") + if (one.fastest > 0) ", до ${one.fastest} км/ч" else ""
-            val worked = one.drilled?.run { ", ${drill.title} $good из $judged" }.orEmpty()
-            val words = "${number + 1}. $began — ${turns(one.turns)} за ${counted(minutes, "минуту", "минуты", "минут")}$seen$worked"
-            Words(words, Mist, 16.sp, Modifier.fillMaxWidth().clickable(role = Role.Button) { look(one) }.padding(vertical = 3.dp))
-        }
+        Words("Сегодня: $descents${seen(listOf(day))}", Snow, 18.sp, weight = FontWeight.Bold)
+        Lines(day, now, look)
     }
 }
-
-private fun turns(count: Int) = counted(count, "поворот", "поворота", "поворотов")
 
 /** «Путь 1,2 км, быстрее всего — 34 км/ч». */
 private fun told(trip: Trip) = "Путь ${way(trip.metres)}, быстрее всего — ${(trip.fastest * 3.6f).toInt()} км/ч"
@@ -459,7 +448,7 @@ private fun Buttons(now: State, hands: Hands) {
 }
 
 @Composable
-private fun Big(words: String, tone: Color, ink: Color, act: Modifier) {
+internal fun Big(words: String, tone: Color, ink: Color, act: Modifier) {
     Box(
         Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(20.dp)).background(tone).then(act),
         contentAlignment = Alignment.Center,
@@ -511,7 +500,7 @@ private fun <T> Choice(all: List<T>, chosen: T, name: (T) -> String, choose: (T)
 }
 
 @Composable
-private fun Words(
+internal fun Words(
     words: String,
     tone: Color,
     size: TextUnit,

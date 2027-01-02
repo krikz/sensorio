@@ -75,11 +75,19 @@ data class State(
     val figure: Figure = Figure(null, null, null),
     val said: String = "",
     val report: Report? = null,
+    /** Чей это итог, если спуск выбрали сами: в списке или в журнале. */
+    val looked: Descent? = null,
     val day: Day,
+    /** Журнал: дни катания, свежий — первым. */
+    val journal: List<Day> = emptyList(),
+    /** Журнал слушает прежние записи: которую и сколько их. */
+    val gathering: Pair<Int, Int>? = null,
     val check: Check? = null,
     val trouble: String? = null,
     /** Файлы последней записи, по частям. */
     val record: List<String> = emptyList(),
+    /** Все записи в телефоне; имя начинается со дня. */
+    val records: List<String> = emptyList(),
 ) {
     /** Надетые датчики: на каком месте какой. */
     val sensors: Map<Place, Worn>
