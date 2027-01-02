@@ -120,6 +120,32 @@ words today
 grep -o 'text="Сегодня[^"]*"' screens/today.xml
 grep -q "Сегодня: 1 спуск, 8 поворотов" screens/today.xml
 grep -qE "1\. [0-9]+:[0-9]{2} — 8 поворотов за 1 минуту" screens/today.xml
+# журнал: сегодняшний день, спуск, а нажал на него — его склон
+journal() {
+  press "Журнал[^\"]*"
+  sleep 1
+  press "1\. [0-9]*:[^\"]*"
+  sleep "$2"
+  shot "$1"
+  words "$1"
+  grep -o 'text="[^"]*спуск[^"]*"' "screens/$1.xml"
+  grep -q 'text="Сегодня, ' "screens/$1.xml"
+  grep -q 'text="1 спуск, 8 поворотов' "screens/$1.xml"
+  grep -q 'text="1-й спуск: 8 поворотов, [0-9]* м вниз' "screens/$1.xml"
+  press Закрыть
+}
+journal 9-journal 1
+# телефон погас на морозе посреди записи: журнал о ней не знает, а вместо хвоста у неё нули. Приложение слушает её само и находит тот же спуск
+adb root
+sleep 3
+adb wait-for-device
+adb shell am force-stop $name
+home=/data/data/$name
+adb shell "cd $home && rm files/journal.txt && sed -i '/name=\"heard\"/,/<\/set>/d' shared_prefs/trainer.xml"
+adb shell "cd $home/files/records && for one in *; do truncate -s -1500 \$one; head -c 36000 /dev/zero >> \$one; done; ls -l"
+adb shell am start -W -n $name/.MainActivity
+sleep 8
+journal 9-journal-again 4
 # приседания: телефон в кармане штанов, бедро за секунду ложится и за секунду встаёт — четыре раза
 press Присед
 press Поехали

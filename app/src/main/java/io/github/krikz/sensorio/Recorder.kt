@@ -25,11 +25,13 @@ import kotlin.math.roundToInt
  * День катания — мегабайт тридцать, а бот в Телеграме берёт файлы до двадцати. Поэтому запись идёт частями, и каждая
  * читается сама по себе: начинается с того же, на чём кончилась прошлая.
  */
-class Recorder(context: Context, private val head: String, private val part: Long = 15_000_000) {
+class Recorder(context: Context, private val head: String, private val part: Long = 15_000_000, private val room: Long = 1_000_000_000) {
     /** Части по порядку. */
     val files = mutableListOf<File>()
     private val folder = folder(context).apply { mkdirs() }
-    private val name = LocalDateTime.now().format(DateTimeFormatter.ofPattern(STAMP))
+
+    /** Имя записи — время, когда её начали. */
+    val stamp: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern(STAMP))
     private lateinit var file: Counted
     private lateinit var out: Writer
     private var going = ""
@@ -99,9 +101,13 @@ class Recorder(context: Context, private val head: String, private val part: Lon
 
     private fun next() {
         if (files.isNotEmpty()) out.close()
-        // помним двадцать последних
-        folder.listFiles().orEmpty().sortedDescending().drop(19).forEach { it.delete() }
-        files += File(folder, name + (if (files.isEmpty()) "" else "_${files.size + 1}") + ".csv.gz")
+        // спуски — в журнале, а по записи ещё рисуют склон и учат тренера: держим, сколько поместится, день — мегабайт тридцать
+        var whole = 0L
+        folder.listFiles().orEmpty().sortedDescending().forEach { old ->
+            whole += old.length()
+            if (whole > room) old.delete()
+        }
+        files += File(folder, stamp + (if (files.isEmpty()) "" else "_${files.size + 1}") + KIND)
         file = Counted(files.last().outputStream())
         out = GZIPOutputStream(file, 1 shl 16, true).bufferedWriter()
         out.write("# sensorio 1, $head\n")
@@ -125,15 +131,20 @@ class Recorder(context: Context, private val head: String, private val part: Lon
 
     companion object {
         private const val SAVE_US = 10_000_000L
-        private const val STAMP = "yyyy-MM-dd_HH-mm-ss"
+        const val STAMP = "yyyy-MM-dd_HH-mm-ss"
+        const val KIND = ".csv.gz"
 
         fun folder(context: Context) = File(context.filesDir, "records")
 
+        /** Всё, что лежит в телефоне, по порядку: имя начинается со дня. */
+        fun all(context: Context): List<String> = folder(context).list().orEmpty().filter { it.endsWith(KIND) }
+            .sortedWith(compareBy({ it.take(STAMP.length) }, { it.length }, { it })) // вторая часть раньше десятой
+
         /** Последняя запись, по частям: отправить её можно и назавтра. */
         fun last(context: Context): List<String> {
-            val names = folder(context).list().orEmpty().filter { it.endsWith(".csv.gz") }
-            val latest = names.maxOrNull()?.take(STAMP.length) ?: return emptyList()
-            return names.filter { it.startsWith(latest) }.sortedWith(compareBy({ it.length }, { it })) // вторая раньше десятой
+            val names = all(context)
+            val latest = names.lastOrNull()?.take(STAMP.length) ?: return emptyList()
+            return names.filter { it.startsWith(latest) }
         }
 
         fun open(stream: InputStream): BufferedReader = GZIPInputStream(stream, 1 shl 16).bufferedReader()
