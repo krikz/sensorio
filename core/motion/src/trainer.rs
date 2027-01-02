@@ -1056,7 +1056,10 @@ impl Trainer {
         marks[Mark::LeanShare as usize] = leans.map(|(now, last)| 100.0 * now / last);
         // с груди ног не видно
         let legs = |value: Option<f32>| value.filter(|_| self.middle != Some(Place::Chest));
-        (marks[Mark::Bend as usize], marks[Mark::Eight as usize]) = (legs(turn.kind.bend), legs(turn.kind.eight));
+        // как телефон сел в карман, так завал и протекает в наклон вдоль доски, на пятках и на носках — с разным знаком: судим две дуги вместе
+        let both = linked.and_then(|last| last.kind.eight).zip(turn.kind.eight);
+        let eight = both.map(|(last, now)| (last + now) / 2.0);
+        (marks[Mark::Bend as usize], marks[Mark::Eight as usize]) = (legs(turn.kind.bend), legs(eight));
         marks[Mark::Slip as usize] = turn.kind.twisted(lean.unwrap_or_default());
         marks[Mark::Radius as usize] = turn.kind.radius;
         (self.last, self.rode_us) = (Some(turn), at_us);

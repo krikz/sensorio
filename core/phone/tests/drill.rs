@@ -135,17 +135,19 @@ fn the_hips_draw_a_figure_of_eight() {
     for eight in [0.0, -9.0] {
         let (good, bad, said, _) = heard(&Rider { eight: [eight; 2], ..PLAIN }.rides(Some(Drill::Eight)));
         assert!(good <= 1 && bad >= 30 && !said.is_empty(), "{eight}: {good} {bad} {said:?}");
-        assert!(said.iter().all(|words| EIGHT.iter().any(|rule| rule.ask == words)), "{said:?}");
+        assert!(said.iter().all(|words| words == EIGHT[0].ask), "{said:?}");
     }
 }
 
-/// На носках восьмёрка есть, на пятках нет: просит только о пятках и в итоге называет их.
+/// Телефон сел в карман криво, и завал протёк в наклон вдоль доски: на пятках восьмёрки будто нет, на носках — вдвое. Судим по двум дугам вместе: то
+/// же, что у ездока, у которого она одинаковая.
 #[test]
-fn the_coach_names_the_side_that_lags() {
-    let (good, bad, said, summary) = heard(&Rider { eight: [0.0, 9.0], ..PLAIN }.rides(Some(Drill::Eight)));
-    assert!(good >= 15 && bad >= 15, "{good} {bad}");
-    assert!(said.len() == 3 && said.iter().all(|words| words == EIGHT[0].ask), "{said:?}");
-    assert!(summary.ends_with(" На пятках реже."), "{summary}");
+fn a_crooked_phone_does_not_bend_the_eight() {
+    let (good, bad, said, summary) = heard(&Rider { eight: [1.0, 17.0], ..PLAIN }.rides(Some(Drill::Eight)));
+    assert!(good >= 30 && bad <= 2 && said.is_empty(), "{good} {bad} {said:?}");
+    assert!(!summary.contains(" реже."), "{summary}");
+    let (good, bad, ..) = heard(&Rider { eight: [-8.0, 8.0], ..PLAIN }.rides(Some(Drill::Eight)));
+    assert!(good <= 1 && bad >= 30, "{good} {bad}");
 }
 
 /// Доска ведёт дугу по своему вырезу — вышло; дуга втрое шире — просит лечь глубже, а втрое туже — не крутить: сама бы доска так не повернула.
