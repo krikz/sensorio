@@ -9,6 +9,7 @@ pub mod told;
 #[cfg(target_os = "android")]
 mod android;
 
+use sensorio_motion::balance::{Balance, Spot, HEIGHT_M};
 use sensorio_motion::body::{Mount, Place, Side, PLACES};
 use sensorio_motion::coach::{Drill, Sport, RULES};
 use sensorio_motion::fusion::Fusion;
@@ -85,11 +86,25 @@ pub struct Phone {
     sport: Sport,
     front: Side,
     own: [Own; PLACES],
+    /// Где центр тяжести над доской — по датчику на теле (`balance.rs`) и где он был последний раз, м.
+    balance: Balance,
+    spot: Option<Spot>,
+    /// Как последний раз сидел телефон: откуда у него отвес.
+    upright: Option<Quat>,
 }
 
 impl Phone {
     pub fn new(sport: Sport, front: Side) -> Self {
-        Phone { trainer: Trainer::new(sport, front), sport, front, own: Default::default() }
+        let balance = Balance::new(front, HEIGHT_M);
+        Phone {
+            trainer: Trainer::new(sport, front),
+            sport,
+            front,
+            own: Default::default(),
+            balance,
+            spot: None,
+            upright: None,
+        }
     }
 
     /// Оттачивать одно — тренер просит только об этом, и у каждой дуги видно, вышло ли. Пусто — всё подряд.
@@ -116,10 +131,15 @@ impl Phone {
     pub fn moved(&mut self, place: Place, at_us: i64, gyro: [f32; 3], accel: [f32; 3]) {
         let vec = |v: [f32; 3]| Vec3::new(v[0], v[1], v[2]);
         let sample = Sample { gyro: vec(gyro), accel: vec(accel) * (1.0 / G) };
+        let dt = ((at_us - self.own[place as usize].last_us) as f32 / 1e6).clamp(0.0, 0.1);
         self.trainer.shook(at_us, sample.accel.norm());
         for (time, turn, pull) in self.own[place as usize].next(at_us, sample) {
             self.trainer.moved(place, time, turn);
             self.trainer.pushed(place, time, pull, STEP_US as f32 / 1e6);
+            self.upright = Some(turn);
+        }
+        if let Some(upright) = self.upright.filter(|_| place != Place::Board) {
+            self.spot = self.balance.next(upright.up(), sample.gyro, sample.accel, dt).or(self.spot);
         }
     }
 
@@ -179,6 +199,26 @@ impl Phone {
     }
 
     /// Поза для рисунка, °: голень, бедро — левые и правые, таз, грудь, поворот тела в секунду; не видно — NaN.
+    /// Куда человек давит на доску, от центра стойки, м: к пяткам и к носу — плюс; пока не знаем — NaN. Грубо: `balance.rs`.
+    pub fn balance(&self) -> [f32; 2] {
+        self.spot.map_or([f32::NAN; 2], |spot| [spot.across, spot.along])
+    }
+
+    /// Высота центра тяжести над доской, м: примерно половина роста.
+    pub fn set_height(&mut self, height_m: f32) {
+        if (0.5..1.5).contains(&height_m) {
+            self.balance = Balance::new(self.front, height_m);
+            self.spot = None;
+        }
+    }
+
+    /// Качание тела для `listen --curve`: завал в поворот от обычного положения и от плоской доски, наклон вдоль пути, °, и насколько
+    /// завал ходит вместе с поворотом.
+    pub fn swayed(&self) -> [f32; 4] {
+        let wobble = self.trainer.wobble();
+        [wobble.into, wobble.over, wobble.along, wobble.sure]
+    }
+
     pub fn drawn(&self) -> [f32; 7] {
         let pose = self.trainer.pose();
         let lean = |place| pose.lean(place).map_or(f32::NAN, |lean| lean.forward);

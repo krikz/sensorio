@@ -66,6 +66,18 @@ class Trainer(private val context: Context) {
 
     fun pocket(pocket: Pocket) = choose { it.copy(pocket = pocket) }
 
+    /** Куда класть снимок доски: один, прежний заменяется. */
+    fun boardFile(): File = File(context.filesDir, "board/board.jpg").apply { parentFile?.mkdirs() }
+
+    /** Доску сфотографировали: отмечать заново. */
+    fun photographed() = marked(BoardPhoto(boardFile().path))
+
+    /** Отметили на снимке ещё одно место или длину. */
+    fun marked(board: BoardPhoto) {
+        saved.edit().putString("board", board.saved()).apply()
+        screen.update { it.copy(board = board) }
+    }
+
     /** Писать ли путь; места не разрешили — и карты не будет. */
     fun mapped(on: Boolean, allowed: Boolean) {
         choose { it.copy(mapped = on && allowed) }
@@ -234,6 +246,7 @@ class Trainer(private val context: Context) {
         record = Recorder.last(context),
         records = Recorder.all(context),
         day = Day(LocalDate.now()),
+        board = BoardPhoto.read(saved.getString("board", null)),
     )
 
     private fun choose(change: (State) -> State) {
@@ -285,7 +298,10 @@ class Trainer(private val context: Context) {
     private fun open(sport: Sport, leftFront: Boolean) {
         core = Core.create(sport.ordinal, leftFront)
         screen.update {
-            it.copy(turns = emptyList(), reps = 0, said = "", report = null, looked = null, trouble = null, record = emptyList(), trip = null)
+            it.copy(
+                turns = emptyList(), reps = 0, said = "", report = null, looked = null, trouble = null, record = emptyList(), trip = null,
+                presses = emptyList(),
+            )
         }
     }
 
@@ -513,11 +529,24 @@ class Trainer(private val context: Context) {
             record?.event(atUs, line)
             event(line)
         }
+        pressed(atUs)
         Core.drawn(core)?.let { seen ->
             fun one(at: Int) = seen[at].takeUnless { it.isNaN() }
             val figure = Figure(one(0) ?: one(1), one(2) ?: one(3), one(5) ?: one(4))
             screen.update { it.copy(figure = figure) }
         }
+    }
+
+    /** Куда давит — десять раз в секунду, на экран поверх доски. */
+    private var pressedUs = 0L
+
+    private fun pressed(atUs: Long) {
+        if (atUs - pressedUs < PRESS_US || screen.value.sport != Sport.Board) return
+        pressedUs = atUs
+        val spot = Core.balance(core) ?: return
+        if (spot.size < 2 || spot[0].isNaN() || spot[1].isNaN()) return
+        val press = Press(spot[0] * 100f, spot[1] * 100f)
+        screen.update { it.copy(presses = (it.presses + press).takeLast(PRESSES)) }
     }
 
     /** Пример: строки записи — в своё время. */
@@ -644,6 +673,9 @@ class Trainer(private val context: Context) {
         /** Чисел в посадке одного датчика. */
         const val MOUNT = 9
         const val STEP_MS = 100L
+        /** Куда давит — не чаще, мкс, и помним столько точек: три минуты катания. */
+        const val PRESS_US = 100_000L
+        const val PRESSES = 1800
         const val CHARGE_US = 300_000_000L
 
         // состояние из объявления датчика, firmware/src/link.c

@@ -667,6 +667,11 @@ impl Trainer {
         &self.pose
     }
 
+    /// Как сейчас качается тело: завал в поворот и наклон вдоль пути (`sway.rs`).
+    pub fn wobble(&self) -> Wobble {
+        self.wobble
+    }
+
     pub fn coach(&self) -> &Coach {
         &self.coach
     }

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="records" path="records/" />
+    <!-- снимок своей доски: камера пишет его сюда -->
+    <files-path name="board" path="board/" />
     <cache-path name="updates" path="updates/" />
 </paths>
