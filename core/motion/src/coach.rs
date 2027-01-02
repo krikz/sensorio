@@ -62,7 +62,7 @@ pub enum Mark {
     Slip,
     /// Ширина дуги, м: радиус, в среднем за неё.
     Radius,
-    /// Таз восьмёркой: насколько бедро подалось к носу в начале дуги и к хвосту к её концу, °.
+    /// Таз восьмёркой: насколько бедро подалось к носу в начале дуги и к хвосту к её концу, °, — в среднем за эту дугу и прошлую.
     Eight,
 }
 
@@ -233,33 +233,24 @@ pub const HEELS: &[Rule] = &[rule(
 )];
 
 /// Горизонтальная работа: таз ходит восьмёркой, вбок — с канта на кант, вдоль доски — к носу и к хвосту за каждую дугу. Понемногу так выходит само,
-/// на три с половиной градуса; порог — чуть дальше, на пробу.
-pub const EIGHT: &[Rule] = &[
-    rule(
-        "восьмёрка на пятках",
-        When::Heel,
-        Mark::Eight,
-        Need::AtLeast(4.5),
-        "На пятках — таз к носу доски.",
-        "Вот, восьмёрка.",
-    ),
-    rule(
-        "восьмёрка на носках",
-        When::Toe,
-        Mark::Eight,
-        Need::AtLeast(4.5),
-        "На носках — таз к носу доски.",
-        "Вот, восьмёрка.",
-    ),
-];
+/// на три с половиной градуса, и ровно столько же — во всех семи записях двух дней; дальше порога — одна дуга из четырёх.
+pub const EIGHT: &[Rule] = &[rule(
+    "восьмёрка",
+    When::Turn,
+    Mark::Eight,
+    Need::AtLeast(5.0),
+    "В начале дуги — таз к носу доски.",
+    "Вот, восьмёрка.",
+)];
 
-/// Разгрузка вверх и вниз. Ездок, который на смене канта разгибает колено на тридцать градусов, даёт на телефоне 18, на сорок пять — 26; а сами собой
-/// ноги за день на склоне дальше двенадцати ходили раз из десяти. Нарочно это ещё никто не показывал (#53): порог — на пробу.
+/// Разгрузка вверх и вниз. Ездок, который на смене канта разгибает колено на тридцать градусов, даёт на телефоне 18, на сорок пять — 26, а одна
+/// пара смен врёт на восемь-девять. Порог — посередине: нарочное слышит в девяти случаях из десяти, а сами собой ноги дальше девяти ходят вверх в одной
+/// дуге из девяти, вниз — в одной из пяти.
 pub const UP: &[Rule] = &[rule(
     "разгрузка вверх",
     When::Turn,
     Mark::Bend,
-    Need::AtMost(-12.0),
+    Need::AtMost(-9.0),
     "Вставай на смене канта.",
     "Вот, встал — и перекинул.",
 )];
@@ -267,7 +258,7 @@ pub const DOWN: &[Rule] = &[rule(
     "разгрузка вниз",
     When::Turn,
     Mark::Bend,
-    Need::AtLeast(12.0),
+    Need::AtLeast(9.0),
     "Присядь на смене канта.",
     "Да, снизу перекинул.",
 )];
@@ -286,6 +277,15 @@ pub const CARVE: &[Rule] = &[
     rule("дуга по вырезу", When::Turn, Mark::Radius, Need::AtMost(11.0), "Ложись на кант глубже.", "Вот, по вырезу."),
 ];
 
+/// Карвинг с разгрузкой: и доска ведёт, и на смене канта встал или присел. Само собой за два дня так вышли одна дуга из ста и две.
+pub const CARVE_UP: &[Rule] = &[CARVE[0], CARVE[1], UP[0]];
+pub const CARVE_DOWN: &[Rule] = &[CARVE[0], CARVE[1], DOWN[0]];
+
+/// Укладка: телом почти на снег. У любителя середина завала — 31°, и глубже сорока пяти сами собой ложились пять дуг из ста; у фанкарверов — за
+/// шестьдесят. Порог — на пробу.
+pub const LAY: &[Rule] =
+    &[rule("укладка", When::Turn, Mark::Lean, Need::AtLeast(45.0), "Ложись в дугу глубже.", "Вот это лёг.")];
+
 /// Правил ни в одной таблице не больше.
 pub const RULES: usize = 10;
 
@@ -297,10 +297,22 @@ pub enum Drill {
     Up,
     Down,
     Carve,
+    CarveUp,
+    CarveDown,
+    Lay,
 }
 
 impl Drill {
-    pub const ALL: [Drill; 5] = [Drill::Heels, Drill::Eight, Drill::Up, Drill::Down, Drill::Carve];
+    pub const ALL: [Drill; 8] = [
+        Drill::Heels,
+        Drill::Eight,
+        Drill::Up,
+        Drill::Down,
+        Drill::Carve,
+        Drill::CarveUp,
+        Drill::CarveDown,
+        Drill::Lay,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -309,6 +321,9 @@ impl Drill {
             Drill::Up => "разгрузка вверх",
             Drill::Down => "разгрузка вниз",
             Drill::Carve => "карвинг",
+            Drill::CarveUp => "карвинг с разгрузкой вверх",
+            Drill::CarveDown => "карвинг с разгрузкой вниз",
+            Drill::Lay => "укладка",
         }
     }
 
@@ -319,6 +334,9 @@ impl Drill {
             Drill::Up => UP,
             Drill::Down => DOWN,
             Drill::Carve => CARVE,
+            Drill::CarveUp => CARVE_UP,
+            Drill::CarveDown => CARVE_DOWN,
+            Drill::Lay => LAY,
         }
     }
 
@@ -416,11 +434,11 @@ impl Coach {
         Some(said)
     }
 
-    /// Вышло ли всё, о чём просит таблица. Судить не по чему — пусто.
+    /// Вышло ли всё, о чём просит таблица. Хотя бы об одном судить не по чему — пусто: полдела за дело не считаем.
     pub fn met(&self, whens: &[When], marks: &Marks) -> Option<bool> {
-        let asked = self.rules.iter().filter(|rule| whens.contains(&rule.when));
-        let seen = asked.filter_map(|rule| Some(rule.need.met(marks[rule.mark as usize]?)));
-        seen.reduce(|all, met| all && met)
+        let mut asked = self.rules.iter().filter(|rule| whens.contains(&rule.when)).peekable();
+        asked.peek()?;
+        asked.try_fold(true, |all, rule| Some(rule.need.met(marks[rule.mark as usize]?) && all))
     }
 
     /// То, над чем работаем: вышло — похвалить, нет — напомнить или оставить.
@@ -559,11 +577,23 @@ mod tests {
         };
         let met = |drill: Drill, when, marks| Coach::by(drill.rules()).met(&[When::Turn, when], &marks);
         assert_eq!(met(Drill::Up, When::Heel, with(Mark::Bend, -18.0)), Some(true));
-        assert_eq!(met(Drill::Up, When::Toe, with(Mark::Bend, 3.0)), Some(false));
+        assert_eq!(met(Drill::Up, When::Toe, with(Mark::Bend, -6.0)), Some(false));
         assert_eq!(met(Drill::Down, When::Toe, with(Mark::Bend, 18.0)), Some(true));
         assert_eq!(met(Drill::Heels, When::Heel, with(Mark::Rough, 120.0)), Some(true));
         assert_eq!(met(Drill::Heels, When::Toe, with(Mark::Rough, 120.0)), None); // на носках не просили
         assert_eq!(met(Drill::Carve, When::Heel, heel(10.0)), None); // спутников не слышно
+        assert_eq!(met(Drill::Lay, When::Toe, with(Mark::Lean, 52.0)), Some(true));
+        // карвинг с разгрузкой — это всё сразу; чего-то не видно — не судим
+        let both = |slip, bend| {
+            let mut marks = with(Mark::Radius, 9.0);
+            (marks[Mark::Slip as usize], marks[Mark::Bend as usize]) = (slip, bend);
+            marks
+        };
+        let carved = |slip, bend| met(Drill::CarveUp, When::Heel, both(slip, bend));
+        assert_eq!(carved(Some(5.0), Some(-18.0)), Some(true));
+        assert_eq!((carved(Some(5.0), Some(2.0)), carved(Some(40.0), Some(-18.0))), (Some(false), Some(false)));
+        assert_eq!((carved(None, Some(-18.0)), carved(Some(5.0), None)), (None, None));
+        assert_eq!(met(Drill::CarveDown, When::Heel, both(Some(5.0), Some(18.0))), Some(true));
         for drill in Drill::ALL {
             assert!(!drill.rules().is_empty() && drill.rules().len() <= RULES);
         }

@@ -42,7 +42,6 @@ class Trainer(private val context: Context) {
     private var core = 0L
     private var check = 0L
     private var record: Recorder? = null
-    private var show: Show? = null
     private var chargedUs = 0L
     private var example: BufferedReader? = null
 
@@ -85,9 +84,6 @@ class Trainer(private val context: Context) {
         choose { it.copy(drill = one) }
         if (one != Drill.All) voice.ding() // пусть знает, чего ждать
     }
-
-    /** Попросить ли показать повороты: один раз, с ближайшего «Поехали». */
-    fun show(on: Boolean) = screen.update { it.copy(show = on) }
 
     /** Датчик с этим адресом надет сюда; пусто — ни на кого. */
     fun wear(address: String, place: Place?) = choose { old ->
@@ -249,11 +245,7 @@ class Trainer(private val context: Context) {
         } else {
             voice.say("Поехали.")
             val drill = screen.value.drill
-            when {
-                screen.value.sport != Sport.Board -> Unit
-                screen.value.show -> show = Show().also { ask(it.kind, listOf(Kind.Up.ask)) }
-                drill != Drill.All -> speak(drill.ask)
-            }
+            if (screen.value.sport == Sport.Board && drill != Drill.All) speak(drill.ask)
         }
     }
 
@@ -261,17 +253,6 @@ class Trainer(private val context: Context) {
     private fun aim(drill: Drill) {
         Core.drill(core, drill.ordinal)
         record?.drilled(nowUs(), drill)
-    }
-
-    /** Попросить показать этот вид — и отметить в записи, с какого места его примеры. Показал всё — тренер снова тренер. */
-    private fun ask(kind: Kind?, words: List<String>) {
-        record?.shown(nowUs(), kind)
-        aim(kind?.drill ?: screen.value.drill)
-        words.forEach(::speak)
-        if (kind == null) {
-            show = null
-            screen.update { it.copy(show = false) }
-        }
     }
 
     private fun close() {
@@ -282,7 +263,6 @@ class Trainer(private val context: Context) {
         radio.dropAll()
         example?.close()
         example = null
-        show = null
         record?.close()
         val files = record?.files.orEmpty().map { it.name }
         record = null
@@ -514,7 +494,7 @@ class Trainer(private val context: Context) {
     private fun event(line: String, stopped: Boolean = false) {
         val told = JSONObject(line)
         when (told.getString("is")) {
-            "say" -> if (show == null) speak(told.getString("say")) // нарочно едет по-разному: не поправляем
+            "say" -> speak(told.getString("say"))
             "turn" -> {
                 val marks = told.getJSONObject("marks")
                 val row = TurnRow(
@@ -524,9 +504,7 @@ class Trainer(private val context: Context) {
                     if (marks.isNull("knee")) null else marks.getInt("knee"),
                 )
                 screen.update { it.copy(turns = (it.turns + row).takeLast(12)) }
-                val good = if (told.isNull("good")) null else told.getBoolean("good")
-                if (show == null && good == true) voice.ding()
-                show?.turned(good)?.let(::speak)
+                if (told.optBoolean("good")) voice.ding()
             }
             "rep" -> {
                 screen.update { it.copy(reps = told.getInt("count")) }
@@ -538,16 +516,10 @@ class Trainer(private val context: Context) {
                 val report = Report(told.getString("say"), List(rows.length()) { rows.getString(it) }, slope)
                 screen.update { it.copy(report = report, turns = emptyList()) }
                 val lifted = told.getString("is") == "descent"
-                // на «Стоп» — только весь спуск, без последнего куска; показывает повороты — вместо счёта скажем, что дальше
-                if (told.getBoolean("aloud") && (lifted || show == null)) voice.say(report.say)
-                val asked = show
-                if (asked != null && !stopped) {
-                    val words = if (lifted) listOfNotNull(asked.kind?.ask) else asked.stood()
-                    ask(asked.kind, words)
-                }
+                if (told.getBoolean("aloud")) voice.say(report.say) // на «Стоп» — только весь спуск, без последнего куска
                 if (example == null) {
-                    today(told, slope, stopped, if (asked == null) drilled(told) else null)
-                    if (lifted && asked == null) remember(told.getJSONArray("kept"))
+                    today(told, slope, stopped, drilled(told))
+                    if (lifted) remember(told.getJSONArray("kept"))
                 }
             }
             "misfit" -> screen.update { it.copy(trouble = told.getString("why")) }

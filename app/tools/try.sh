@@ -64,11 +64,10 @@ shot 7-drill
 words drill
 if grep -q "С груди ног не видно" screens/drill.xml; then exit 1; fi
 press "на груди"
-press пятки
-press "Показать тренеру[^\"]*" # карвинг видно со спутниками: путь включится сам
+press "карвинг вверх" # доску видно со спутниками: путь включится сам
 sleep 1
-words show
-grep -q "Путь записываю" screens/show.xml
+words path
+grep -q "Путь записываю" screens/path.xml
 press Поехали
 sleep 5
 shot 7-going
@@ -106,7 +105,6 @@ words pocket
 grep -o 'text="[^"]*поворот[^"]*"' screens/pocket.xml
 grep -q "Восемь поворотов, вниз на [0-9]* метр" screens/pocket.xml
 grep -qE "Путь [1-9][0-9]+ м, быстрее всего" screens/pocket.xml # спутники слышны и с погашенным экраном
-grep -q "Теперь десять с разгрузкой вниз" screens/pocket.xml # показал восемь вверх — просит следующий вид
 # бережливый телефон глушит приложению датчики — оно замечает это само и подаёт неслышный звук
 adb shell cmd sensorservice set-uid-state $name idle
 sleep 3
