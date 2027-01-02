@@ -1,3 +1,6 @@
+// поворот снимка - системным ExifInterface: androidx чинит его до Андроида 7, а приложение начинается с 8-го (см. photo())
+@file:SuppressLint("ExifInterface")
+
 package io.github.krikz.sensorio
 
 import android.annotation.SuppressLint
@@ -134,7 +137,6 @@ private fun Presses(board: BoardPhoto, presses: List<Press>, leftFront: Boolean)
  * Снимок с диска, не больше полутора тысяч точек по длинной стороне и повёрнутый, как снимали. Поворот — из EXIF системным классом:
  * androidx чинит его ошибки до Андроида 7, а приложение начинается с 8-го, и лишняя библиотека ни к чему.
  */
-@SuppressLint("ExifInterface")
 internal fun photo(path: String): ImageBitmap? {
     val file = File(path)
     if (!file.exists()) return null
